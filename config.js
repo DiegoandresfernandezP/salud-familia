@@ -1,11 +1,9 @@
-// Sin configuración, la app guarda todo solo en el equipo.
-// Para sincronizar, reemplace null con los datos de su proyecto Firebase (ver GUIA.md).
-window.CMF_CONFIG = null;
-/* Ejemplo:
+// Configuración de Firebase. Estos datos son públicos: la protección está en las reglas de Firestore.
 window.CMF_CONFIG = {
-  apiKey: "...",
-  authDomain: "su-proyecto.firebaseapp.com",
-  projectId: "su-proyecto",
-  appId: "..."
+  apiKey: "AIzaSyDsH3KtPQRJDXLSIMs7x7-ECD-jwYwIaOc",
+  authDomain: "salud-familia-84a20.firebaseapp.com",
+  projectId: "salud-familia-84a20",
+  storageBucket: "salud-familia-84a20.firebasestorage.app",
+  messagingSenderId: "378930841585",
+  appId: "1:378930841585:web:f90f844e708578c0b5a650"
 };
-*/
