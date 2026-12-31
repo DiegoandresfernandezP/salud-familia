@@ -1,0 +1,485 @@
+(() => {
+  const KEY = 'cmf_v4', OLD = 'control_medico_familiar_v3', PREFS = 'cmf_prefs', OUT = 'cmf_outbox', LINK = 'cmf_linked';
+  const COLS = ['members', 'meds', 'apts', 'exams', 'vitals', 'takes'];
+  const LABELS = { presion: 'Presión arterial', pulso: 'Pulso (lpm)', glucosa: 'Glucosa (mg/dL)', peso: 'Peso (kg)' };
+  const STATUS = ['Pendiente', 'Resultado listo', 'Revisado por el médico'];
+  const $ = id => document.getElementById(id);
+  const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const pad = n => String(n).padStart(2, '0');
+  const iso = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hm = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const read = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { toast('⚠️ No se pudo guardar en este equipo. Descargue un respaldo.'); } };
+  const empty = () => Object.fromEntries(COLS.map(c => [c, []]));
+
+  /* ---------- Datos: limpieza y migración desde la versión anterior ---------- */
+  const str = v => String(v ?? '').slice(0, 2000);
+  const cid = v => String(v ?? '').replace(/[^\w-]/g, '') || uid('x');
+  const date = v => /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '';
+  const time = v => /^\d{2}:\d{2}$/.test(v) ? v : '';
+  const num = (v, d = 0) => Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : d;
+
+  function parseTimes(text) {
+    const out = [...String(text ?? '').matchAll(/(\d{1,2})[:h.](\d{2})\s*([ap])?/gi)].map(([, h, m, ap]) => {
+      let H = +h;
+      if (ap) H = (H % 12) + (ap.toLowerCase() === 'p' ? 12 : 0);
+      return H < 24 && +m < 60 ? `${pad(H)}:${m}` : '';
+    }).filter(Boolean);
+    return out.length ? [...new Set(out)].sort() : ['08:00'];
+  }
+
+  const SHAPE = {
+    members: r => ({ id: cid(r.id), name: str(r.name), role: str(r.role), bloodType: str(r.bloodType), eps: str(r.eps), allergies: str(r.allergies), conditions: str(r.conditions), emergencyContact: str(r.emergencyContact) }),
+    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7) }),
+    apts: r => ({ id: cid(r.id), personId: cid(r.personId), specialty: str(r.specialty), doctor: str(r.doctor), date: date(r.date), time: time(r.time), location: str(r.location), prep: str(r.prep), questions: str(r.questions), postNotes: str(r.postNotes), checklist: Object.fromEntries(['ayuno', 'orden', 'autorizacion', 'documento'].map(k => [k, !!r.checklist?.[k]])) }),
+    exams: r => ({ id: cid(r.id), personId: cid(r.personId), title: str(r.title), date: date(r.date), status: STATUS.includes(r.status) ? r.status : STATUS[0], notes: str(r.notes) }),
+    vitals: r => ({ id: cid(r.id), personId: cid(r.personId), type: LABELS[r.type] ? r.type : 'presion', value: str(r.value), date: date(r.date), note: str(r.note) }),
+    takes: r => ({ id: cid(r.id), medId: cid(r.medId), date: date(r.date), slot: time(r.slot), at: str(r.at), ts: num(r.ts), counted: !!r.counted })
+  };
+
+  function normalize(raw) {
+    const out = empty();
+    if (raw.version === 4) { COLS.forEach(c => out[c] = (raw[c] || []).map(SHAPE[c])); return out; }
+    out.members = (raw.members || []).map(SHAPE.members);
+    const pid = name => {
+      let m = out.members.find(x => x.name === name);
+      if (!m) out.members.push(m = SHAPE.members({ id: uid('mem'), name: name || 'Familiar' }));
+      return m.id;
+    };
+    const conv = (list, col, extra) => (list || []).map(r => SHAPE[col]({ ...r, personId: pid(r.person), ...(extra ? extra(r) : {}) }));
+    out.meds = conv(raw.medications, 'meds', r => ({ times: parseTimes(r.schedule), stockAt: Date.now() }));
+    out.apts = conv(raw.appointments, 'apts');
+    out.exams = conv(raw.exams, 'exams');
+    out.vitals = conv(raw.vitals, 'vitals');
+    Object.entries(raw.takenLog || {}).forEach(([d, map]) => Object.entries(map).forEach(([medId, at]) => {
+      const med = out.meds.find(m => m.id === medId);
+      if (med) out.takes.push(SHAPE.takes({ id: `${d}_${medId}_${med.times[0].replace(':', '')}`, medId, date: d, slot: med.times[0], at, ts: 0, counted: true }));
+    }));
+    return out;
+  }
+
+  function load() {
+    const cur = read(KEY, null);
+    if (cur) return normalize(cur);
+    const old = read(OLD, null);
+    return old ? normalize(old) : empty();
+  }
+
+  let data = load();
+  const prefs = { person: 'all', tab: 'hoy', view: 'cuidador', font: 'normal', contrast: false, ...read(PREFS, {}) };
+  const open = new Set();
+  let cloud = null, user = null;
+
+  const save = () => write(KEY, { version: 4, ...data });
+  const savePrefs = () => write(PREFS, prefs);
+
+  /* Todo cambio pasa por aquí: guarda en el equipo y envía a la nube (o lo deja en cola). */
+  function send(op) {
+    if (!window.CMF_CONFIG) return;
+    if (cloud?.ready) cloud.apply(op);
+    else if (localStorage.getItem(LINK)) write(OUT, [...read(OUT, []), op]);
+  }
+  function put(col, rec) {
+    rec = SHAPE[col](rec);
+    const i = data[col].findIndex(x => x.id === rec.id);
+    if (i < 0) data[col].push(rec); else data[col][i] = rec;
+    save(); send({ col, id: rec.id, rec });
+    return rec;
+  }
+  function del(col, id) {
+    data[col] = data[col].filter(x => x.id !== id);
+    save(); send({ col, id, rec: null });
+  }
+
+  /* ---------- Ayudas ---------- */
+  const member = id => data.members.find(m => m.id === id);
+  const nameOf = id => member(id)?.name || 'Sin asignar';
+  const visible = list => list.filter(x => prefs.person === 'all' || x.personId === prefs.person);
+  const stockOf = med => Math.max(0, med.stock - data.takes.filter(t => t.medId === med.id && t.counted && t.ts > med.stockAt).length);
+  const takeId = (medId, slot, d = iso()) => `${d}_${medId}_${slot.replace(':', '')}`;
+  const byWhen = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);
+  const isPast = a => `${a.date}T${a.time || '23:59'}` < `${iso()}T${hm()}`;
+  const h12 = t => { if (!t) return ''; const [h, m] = t.split(':').map(Number); return `${(h % 12) || 12}:${pad(m)} ${h < 12 ? 'a. m.' : 'p. m.'}`; };
+  const human = d => d ? new Date(d + 'T12:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const note = t => `<p class="text-sm italic py-3 text-center" style="color:var(--cm-muted)">${t}</p>`;
+  const chip = t => `<span class="text-xs font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full" style="background:var(--cm-surface-alt)">${esc(t)}</span>`;
+  const btn = (attr, val, text, kind = 'soft') => `<button type="button" data-${attr}="${esc(val)}" class="cm-btn cm-btn-${kind} cm-btn-sm">${text}</button>`;
+  const del_ = (col, id) => btn('del', `${col}:${id}`, 'Eliminar', 'danger');
+
+  function toast(msg) {
+    const el = $('cm-toast');
+    el.textContent = msg; el.classList.add('show');
+    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 3200);
+  }
+  const openModal = id => $(id).classList.remove('hidden');
+  const closeModal = id => $(id).classList.add('hidden');
+
+  function stockBadge(m) {
+    const n = stockOf(m), low = n <= m.lowThreshold;
+    return `<span class="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold" style="background:var(--cm-${low ? 'warn-soft' : 'surface-alt'});color:var(--cm-${low ? 'warn' : 'muted'})">${low ? `Quedan ${n} · Reponer pronto` : `Quedan ${n}`}</span>`;
+  }
+
+  /* ---------- Pantallas ---------- */
+  function renderHeader() {
+    if (prefs.person !== 'all' && !member(prefs.person)) prefs.person = 'all';
+    document.body.dataset.viewMode = prefs.view;
+    document.documentElement.dataset.fontScale = prefs.font;
+    document.documentElement.dataset.contrast = prefs.contrast ? 'high' : 'normal';
+    const mark = (el, on) => { el.classList.toggle('cm-btn-primary', on); el.classList.toggle('cm-btn-soft', !on); el.setAttribute('aria-pressed', on); };
+    mark($('btn-mode-paciente'), prefs.view === 'paciente');
+    mark($('btn-mode-cuidador'), prefs.view === 'cuidador');
+    mark($('btn-toggle-contrast'), prefs.contrast);
+    document.querySelectorAll('[data-font]').forEach(b => mark(b, b.dataset.font === prefs.font));
+    $('header-date').textContent = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const pills = [['all', 'Todos'], ...data.members.map(m => [m.id, m.name])]
+      .map(([id, n]) => `<button type="button" data-person="${id}" class="person-pill ${prefs.person === id ? 'active' : ''}">${esc(n)}</button>`);
+    $('person-filter-bar').innerHTML = pills.join('') + '<button type="button" id="btn-add-member" class="person-pill caregiver-only" style="border-style:dashed">+ Familiar</button>';
+    const opts = data.members.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
+    ['med-person', 'apt-person', 'exam-person', 'vital-person'].forEach(id => {
+      const sel = $(id), v = sel.value;
+      sel.innerHTML = opts;
+      if (member(v)) sel.value = v;
+    });
+  }
+
+  function renderTabs() {
+    const tab = prefs.view === 'paciente' ? 'hoy' : prefs.tab;
+    document.querySelectorAll('.tab-btn').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+    ['hoy', 'medicamentos', 'citas', 'examenes', 'signos'].forEach(id => $('panel-' + id).classList.toggle('hidden', id !== tab));
+  }
+
+  function renderToday() {
+    const doses = visible(data.meds).flatMap(m => m.times.map(slot => ({ m, slot, take: data.takes.find(t => t.id === takeId(m.id, slot)) })))
+      .sort((a, b) => a.slot.localeCompare(b.slot));
+    $('today-meds-subtitle').textContent = prefs.person === 'all' ? 'Toda la familia, en orden de hora' : `Solo para ${nameOf(prefs.person)}`;
+    $('today-meds-badge').textContent = `${doses.filter(d => d.take).length}/${doses.length} tomados`;
+    $('today-meds-list').innerHTML = doses.map(({ m, slot, take }) => {
+      const late = !take && slot < hm();
+      return `<div class="p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3" style="background:var(--cm-${take ? 'accent-soft' : late ? 'warn-soft' : 'bg'});border-color:var(--cm-${take ? 'accent' : late ? 'warn' : 'border'})">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center gap-2">${chip(nameOf(m.personId))}<span class="text-sm font-semibold tabular-nums">${h12(slot)}</span>${late ? '<strong class="text-sm" style="color:var(--cm-warn)">Atrasado</strong>' : ''}</div>
+          <p class="font-serif-editorial text-xl font-semibold">${esc(m.name)} <span class="text-base font-normal" style="color:var(--cm-muted)">· ${esc(m.dose)}</span></p>
+          ${m.notes ? `<p class="text-sm" style="color:var(--cm-muted)">${esc(m.notes)}</p>` : ''}
+          ${stockBadge(m)}
+        </div>
+        ${take ? `<div class="text-center"><p class="font-semibold" style="color:var(--cm-accent)">✓ Tomado · ${esc(take.at)}</p><button type="button" data-undo="${take.id}" class="text-sm underline p-2">Deshacer</button></div>`
+          : `<button type="button" data-take="${m.id}|${slot}" class="cm-btn cm-btn-primary w-full sm:w-auto">Ya lo tomé</button>`}
+      </div>`;
+    }).join('') || note(data.members.length ? 'No hay medicamentos para hoy.' : 'Empiece con el botón “+ Familiar” o importe un respaldo en Ajustes.');
+
+    const next = visible(data.apts).filter(a => !isPast(a)).sort(byWhen)[0];
+    $('today-next-apt').innerHTML = next ? `<div class="p-4 rounded-xl space-y-2" style="background:var(--cm-info-soft)">
+      <p class="text-xs font-bold uppercase" style="color:var(--cm-info)">${esc(nameOf(next.personId))} · ${human(next.date)} · ${h12(next.time)}</p>
+      <p class="font-serif-editorial text-xl font-semibold">${esc(next.specialty)}${next.doctor ? ` — ${esc(next.doctor)}` : ''}</p>
+      ${next.location ? `<p class="text-sm">${esc(next.location)}</p>` : ''}${next.prep ? `<p class="text-sm font-medium">Recordar: ${esc(next.prep)}</p>` : ''}
+      <div class="flex flex-wrap gap-2">${btn('gcal-apt', next.id, 'Google Calendar')}${btn('ics-apt', next.id, 'Otro calendario (.ics)')}</div></div>` : note('No hay citas próximas.');
+
+    const mem = data.members.filter(m => prefs.person === 'all' || m.id === prefs.person);
+    $('emergency-card-section').innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">${mem.map(m => `
+      <div class="cm-card p-4 border-l-4 space-y-1 text-sm" style="border-left-color:var(--cm-danger)">
+        <div class="flex items-start justify-between gap-2">
+          <p class="font-serif-editorial text-lg font-semibold">🚑 ${esc(m.name)} <span class="text-sm font-normal">· ${esc(m.role || 'Familiar')}</span></p>
+          <button type="button" data-edit-member="${m.id}" class="cm-btn cm-btn-soft cm-btn-sm caregiver-only">Editar</button>
+        </div>
+        <p>Sangre: <strong>${esc(m.bloodType || '—')}</strong> · EPS: <strong>${esc(m.eps || '—')}</strong></p>
+        <p><strong>Alergias:</strong> ${esc(m.allergies || 'Sin registrar')}</p>
+        ${m.conditions ? `<p><strong>Condiciones:</strong> ${esc(m.conditions)}</p>` : ''}
+        <p><strong>Urgencias:</strong> ${esc(m.emergencyContact || 'Sin registrar')}</p>
+      </div>`).join('')}</div>`;
+  }
+
+  function renderMeds() {
+    $('meds-list').innerHTML = visible(data.meds).map(m => `<article class="cm-card p-5 space-y-2">
+      <div class="flex justify-between gap-2">${chip(nameOf(m.personId))}<span class="text-sm font-semibold" style="color:var(--cm-accent)">${m.times.map(h12).join(' · ')}</span></div>
+      <h3 class="font-serif-editorial text-xl font-semibold">${esc(m.name)}</h3>
+      <p style="color:var(--cm-muted)">Dosis: ${esc(m.dose)}</p>${m.notes ? `<p class="text-sm">${esc(m.notes)}</p>` : ''}
+      <div>${stockBadge(m)}</div>
+      <div class="flex flex-wrap gap-2 pt-2">${btn('restock', m.id, '+ Reponer')}${btn('edit', 'meds:' + m.id, 'Editar')}${del_('meds', m.id)}</div>
+      <details class="text-sm"><summary class="underline py-2">Poner recordatorio diario en el calendario</summary>
+        <div class="flex flex-wrap gap-2 pt-1">${m.times.map(t => btn('gcal-med', `${m.id}|${t}`, `Google ${h12(t)}`)).join('')}${btn('ics-med', m.id, 'Archivo .ics')}</div></details>
+    </article>`).join('') || note('No hay medicamentos registrados.');
+
+    const ids = new Set(visible(data.meds).map(m => m.id));
+    const days = [...Array(7)].map((_, i) => { const d = new Date(); d.setDate(d.getDate() - i); return iso(d); });
+    $('history-list').innerHTML = days.map(d => {
+      const list = data.takes.filter(t => t.date === d && ids.has(t.medId)).sort((a, b) => a.slot.localeCompare(b.slot));
+      return list.length ? `<div><p class="font-semibold">${human(d)}</p>${list.map(t => { const m = data.meds.find(x => x.id === t.medId); return `<p>✓ ${esc(nameOf(m.personId))} · ${esc(m.name)} (toma de ${h12(t.slot)}), marcado ${esc(t.at)}</p>`; }).join('')}</div>` : '';
+    }).join('') || note('Aún no hay tomas registradas.');
+  }
+
+  function renderApts() {
+    if (document.activeElement?.matches('[data-field]')) return; // no interrumpir a quien escribe
+    const all = visible(data.apts).sort(byWhen);
+    $('apts-list').innerHTML = [...all.filter(a => !isPast(a)), ...all.filter(isPast).reverse()].map(a => `<article class="cm-card p-5 space-y-3" ${isPast(a) ? 'style="opacity:.75"' : ''}>
+      <div class="flex flex-wrap items-center gap-2">${chip(nameOf(a.personId))}${isPast(a) ? chip('Pasada') : ''}<span class="text-sm font-semibold">${human(a.date)} · ${h12(a.time)}</span></div>
+      <h3 class="font-serif-editorial text-xl font-semibold">${esc(a.specialty)}${a.doctor ? ` — ${esc(a.doctor)}` : ''}</h3>
+      ${a.location ? `<p class="text-sm">${esc(a.location)}</p>` : ''}${a.prep ? `<p class="text-sm font-medium" style="color:var(--cm-accent)">Llevar: ${esc(a.prep)}</p>` : ''}
+      <div class="flex flex-wrap gap-2">${btn('toggle', a.id, open.has(a.id) ? 'Ocultar notas' : 'Checklist y notas')}${btn('gcal-apt', a.id, 'Google Calendar')}${btn('ics-apt', a.id, '.ics')}${btn('edit', 'apts:' + a.id, 'Editar')}${del_('apts', a.id)}</div>
+      ${open.has(a.id) ? `<div class="pt-3 border-t space-y-3" style="border-color:var(--cm-border)">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">${[['ayuno', 'Ayuno'], ['orden', 'Orden médica'], ['autorizacion', 'Autorización'], ['documento', 'Cédula']].map(([k, l]) => `<label class="flex items-center gap-2 p-2.5 rounded-xl border"><input type="checkbox" data-check="${a.id}:${k}" ${a.checklist[k] ? 'checked' : ''} class="w-5 h-5"> ${l}</label>`).join('')}</div>
+        ${[['questions', 'Preguntas para el doctor'], ['postNotes', 'Notas después de la consulta']].map(([k, l]) => `<label class="block text-sm font-semibold">${l}<textarea rows="3" data-field="${a.id}:${k}" class="cm-input mt-1">${esc(a[k])}</textarea></label>`).join('')}
+      </div>` : ''}
+    </article>`).join('') || note('No hay citas agendadas.');
+  }
+
+  function renderExams() {
+    const color = s => s === STATUS[2] ? 'accent' : s === STATUS[1] ? 'info' : 'warn';
+    $('exams-list').innerHTML = visible(data.exams).sort((a, b) => b.date.localeCompare(a.date)).map(e => `<article class="cm-card p-5 space-y-2">
+      <div class="flex flex-wrap items-center gap-2">${chip(nameOf(e.personId))}<span class="text-sm">${human(e.date)}</span><span class="text-xs font-semibold px-2.5 py-1 rounded-full" style="background:var(--cm-${color(e.status)}-soft);color:var(--cm-${color(e.status)})">${e.status}</span></div>
+      <h3 class="font-serif-editorial text-xl font-semibold">${esc(e.title)}</h3>${e.notes ? `<p class="text-sm">${esc(e.notes)}</p>` : ''}
+      <div class="flex flex-wrap gap-2">${btn('cycle', e.id, 'Cambiar estado')}${btn('edit', 'exams:' + e.id, 'Editar')}${del_('exams', e.id)}</div>
+    </article>`).join('') || note('No hay exámenes registrados.');
+  }
+
+  function renderVitals() {
+    const type = $('vital-chart-type').value;
+    $('vitals-history-list').innerHTML = visible(data.vitals).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10).map(v => `
+      <div class="p-3 rounded-xl border flex items-center justify-between gap-3" style="border-color:var(--cm-border)">
+        <div><p class="text-sm font-semibold">${esc(nameOf(v.personId))} · ${LABELS[v.type]}: ${esc(v.value)}</p><p class="text-xs">${human(v.date)}${v.note ? ` · ${esc(v.note)}` : ''}</p></div>
+        ${del_('vitals', v.id)}
+      </div>`).join('') || note('Aún no hay mediciones.');
+    const series = visible(data.vitals).filter(v => v.type === type).map(v => ({ ...v, n: parseFloat(v.value.replace(',', '.')) })).filter(v => Number.isFinite(v.n)).sort((a, b) => a.date.localeCompare(b.date)).slice(-8);
+    const box = $('vitals-chart-container');
+    if (new Set(series.map(s => s.personId)).size > 1) return box.innerHTML = note('Elija una persona arriba para ver su tendencia.');
+    if (series.length < 2) return box.innerHTML = note('Se necesitan al menos 2 mediciones de este tipo.');
+    const W = 360, H = 190, P = 30, ys = series.map(s => s.n), lo = Math.min(...ys) - 4, hi = Math.max(...ys) + 4;
+    const pts = series.map((s, i) => ({ ...s, x: P + i / (series.length - 1) * (W - 2 * P), y: H - P - (s.n - lo) / (hi - lo) * (H - 2 * P) }));
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="w-full h-auto" role="img" aria-label="Tendencia de ${LABELS[type]}">
+      <polyline points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="var(--cm-accent)" stroke-width="3"/>
+      ${pts.map(p => `<circle cx="${p.x}" cy="${p.y}" r="5" fill="var(--cm-accent)"/><text x="${p.x}" y="${p.y - 10}" text-anchor="middle" font-size="11" fill="var(--cm-text)">${esc(p.value)}</text><text x="${p.x}" y="${H - 8}" text-anchor="middle" font-size="10" fill="var(--cm-muted)">${p.date.slice(5)}</text>`).join('')}</svg>`;
+  }
+
+  function renderAll() { renderHeader(); renderTabs(); renderToday(); renderMeds(); renderApts(); renderExams(); renderVitals(); }
+
+  /* ---------- Calendario ---------- */
+  const stamp = (d, t) => d.replace(/-/g, '') + 'T' + t.replace(':', '') + '00';
+  const plus = (d, t, min) => { const x = new Date(`${d}T${t}`); x.setMinutes(x.getMinutes() + min); return stamp(iso(x), hm(x)); };
+  const icsText = s => String(s ?? '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+  const aptEvent = a => ({ id: a.id, title: `Cita ${a.specialty} - ${nameOf(a.personId)}`, d: a.date, t: a.time || '09:00', min: 60, place: a.location, desc: [a.prep, a.doctor && 'Médico: ' + a.doctor].filter(Boolean).join(' | '), alarms: ['-P1D', '-PT2H'] });
+  const medEvent = (m, t) => ({ id: m.id + t.replace(':', ''), title: `${nameOf(m.personId)}: ${m.name} ${m.dose}`, d: iso(), t, min: 15, place: '', desc: m.notes, alarms: ['PT0M'], daily: true });
+
+  function downloadFile(name, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  function ics(name, events) {
+    const now = new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Control Medico Familiar//ES'];
+    events.forEach(e => lines.push('BEGIN:VEVENT', `UID:${e.id}@control-medico`, `DTSTAMP:${now}`, `DTSTART:${stamp(e.d, e.t)}`, `DTEND:${plus(e.d, e.t, e.min)}`,
+      ...(e.daily ? ['RRULE:FREQ=DAILY'] : []), `SUMMARY:${icsText(e.title)}`, `LOCATION:${icsText(e.place)}`, `DESCRIPTION:${icsText(e.desc)}`,
+      ...e.alarms.flatMap(a => ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsText(e.title)}`, `TRIGGER:${a}`, 'END:VALARM']), 'END:VEVENT'));
+    lines.push('END:VCALENDAR');
+    downloadFile(name, lines.join('\r\n'), 'text/calendar;charset=utf-8');
+  }
+  function gcal(e) {
+    const q = new URLSearchParams({ action: 'TEMPLATE', text: e.title, dates: `${stamp(e.d, e.t)}/${plus(e.d, e.t, e.min)}`, details: e.desc || '', location: e.place || '', ctz: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    if (e.daily) q.set('recur', 'RRULE:FREQ=DAILY');
+    window.open('https://calendar.google.com/calendar/render?' + q, '_blank', 'noopener');
+  }
+
+  function summary() {
+    const out = ['RESUMEN MÉDICO FAMILIAR', `Fecha: ${human(iso())}`, ''];
+    const since = new Date(); since.setDate(since.getDate() - 6);
+    data.members.filter(m => prefs.person === 'all' || m.id === prefs.person).forEach(p => {
+      const of = col => data[col].filter(x => x.personId === p.id);
+      out.push(`👤 ${p.name} (${p.role || 'Familiar'})`, `Sangre: ${p.bloodType || '—'} | EPS: ${p.eps || '—'} | Alergias: ${p.allergies || 'Sin registrar'}`);
+      if (p.conditions) out.push(`Condiciones: ${p.conditions}`);
+      of('meds').forEach(m => out.push(`- ${m.name} ${m.dose} (${m.times.map(h12).join(', ')}) · quedan ${stockOf(m)} · tomas marcadas en 7 días: ${data.takes.filter(t => t.medId === m.id && t.date >= iso(since)).length}`));
+      of('apts').filter(a => !isPast(a)).sort(byWhen).forEach(a => out.push(`Cita: ${a.specialty}, ${human(a.date)} ${h12(a.time)}`));
+      of('vitals').sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5).forEach(v => out.push(`${LABELS[v.type]}: ${v.value} (${human(v.date)})`));
+      out.push('');
+    });
+    return out.join('\n').trim();
+  }
+
+  /* ---------- Formularios ---------- */
+  function addTime(v = '') {
+    const row = document.createElement('div');
+    row.className = 'flex gap-2';
+    row.innerHTML = `<input type="time" required value="${time(v)}" aria-label="Hora de toma" class="cm-input"><button type="button" data-remove-time class="cm-btn cm-btn-soft" aria-label="Quitar hora">×</button>`;
+    $('med-times').appendChild(row);
+  }
+  const FORMS = {
+    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes' } },
+    apts: { modal: 'modal-apt', form: 'form-apt', k: 'apt', title: ['Agendar cita médica', 'Editar cita'], fields: { person: 'personId', specialty: 'specialty', doctor: 'doctor', date: 'date', time: 'time', location: 'location', prep: 'prep' } },
+    exams: { modal: 'modal-exam', form: 'form-exam', k: 'exam', title: ['Registrar examen', 'Editar examen'], fields: { person: 'personId', title: 'title', date: 'date', status: 'status', notes: 'notes' } }
+  };
+  function openForm(col, id) {
+    if (!data.members.length) return toast('Primero agregue un familiar.');
+    const f = FORMS[col], rec = data[col].find(x => x.id === id);
+    $(f.form).reset(); $(f.k + '-edit-id').value = rec?.id || '';
+    $(`modal-${f.k}-title`).textContent = f.title[rec ? 1 : 0];
+    if (rec) Object.entries(f.fields).forEach(([el, key]) => $(`${f.k}-${el}`).value = rec[key]);
+    else { if (prefs.person !== 'all') $(f.k + '-person').value = prefs.person; if (col !== 'meds') $(f.k + '-date').value = iso(); }
+    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
+    openModal(f.modal);
+  }
+  Object.entries(FORMS).forEach(([col, f]) => $(f.form).addEventListener('submit', e => {
+    e.preventDefault();
+    const id = $(f.k + '-edit-id').value, old = data[col].find(x => x.id === id);
+    const rec = { ...old, id: id || uid(f.k) };
+    Object.entries(f.fields).forEach(([el, key]) => rec[key] = $(`${f.k}-${el}`).value.trim());
+    if (col === 'meds') {
+      rec.times = [...new Set([...$('med-times').querySelectorAll('input')].map(i => i.value).filter(Boolean))];
+      if (!rec.times.length) return toast('Agregue al menos una hora.');
+      const stock = num($('med-stock').value);
+      if (!old || stock !== stockOf(old)) Object.assign(rec, { stock, stockAt: Date.now() });
+    }
+    put(col, rec); closeModal(f.modal); renderAll(); toast('Guardado');
+  }));
+
+  function openMember(id) {
+    const m = member(id);
+    $('form-member').reset(); $('member-edit-id').value = m?.id || '';
+    $('modal-member-title').textContent = m ? 'Editar ficha familiar' : 'Agregar familiar';
+    $('btn-del-member').classList.toggle('hidden', !m);
+    if (m) Object.entries({ name: 'name', role: 'role', blood: 'bloodType', eps: 'eps', allergies: 'allergies', conditions: 'conditions', emergency: 'emergencyContact' }).forEach(([el, k]) => $('member-' + el).value = m[k]);
+    openModal('modal-member');
+  }
+  $('form-member').addEventListener('submit', e => {
+    e.preventDefault();
+    const v = k => $('member-' + k).value.trim();
+    if (!v('name')) return;
+    put('members', { id: $('member-edit-id').value || uid('mem'), name: v('name'), role: v('role'), bloodType: v('blood'), eps: v('eps'), allergies: v('allergies'), conditions: v('conditions'), emergencyContact: v('emergency') });
+    closeModal('modal-member'); renderAll(); toast('Ficha guardada');
+  });
+  $('btn-del-member').addEventListener('click', () => {
+    const id = $('member-edit-id').value;
+    if (!confirm(`¿Eliminar a ${nameOf(id)} y TODOS sus medicamentos, citas, exámenes y mediciones?`)) return;
+    data.meds.filter(m => m.personId === id).forEach(m => data.takes.filter(t => t.medId === m.id).forEach(t => del('takes', t.id)));
+    ['meds', 'apts', 'exams', 'vitals'].forEach(c => data[c].filter(x => x.personId === id).forEach(x => del(c, x.id)));
+    del('members', id); closeModal('modal-member'); renderAll();
+  });
+
+  function restock(id, total) {
+    const m = data.meds.find(x => x.id === id);
+    if (!m) return;
+    put('meds', { ...m, stock: total, stockAt: Date.now() });
+    closeModal('modal-restock'); renderAll(); toast(`Quedan ${total} unidades`);
+  }
+  $('form-restock').addEventListener('submit', e => { e.preventDefault(); restock($('restock-med-id').value, num($('restock-amount').value)); });
+
+  $('form-vital').addEventListener('submit', e => {
+    e.preventDefault();
+    const personId = $('vital-person').value, type = $('vital-type').value, value = $('vital-value').value.trim();
+    if (!personId) return toast('Primero agregue un familiar.');
+    const ok = type === 'presion' ? /^\d{2,3}\s*\/\s*\d{2,3}$/ : /^\d+([.,]\d+)?$/;
+    if (!ok.test(value)) return toast(type === 'presion' ? 'Escriba la presión así: 120/80' : 'Escriba solo el número.');
+    put('vitals', { id: uid('v'), personId, type, value, date: $('vital-date').value, note: $('vital-note').value.trim() });
+    $('vital-chart-type').value = type; $('vital-value').value = ''; $('vital-note').value = '';
+    renderVitals(); toast('Medición guardada');
+  });
+  $('vital-chart-type').addEventListener('change', renderVitals);
+
+  /* ---------- Clics ---------- */
+  document.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const d = b.dataset;
+    if (d.person) { prefs.person = d.person; savePrefs(); renderAll(); }
+    else if (d.tab || d.jumpTab) { prefs.tab = d.tab || d.jumpTab; savePrefs(); renderTabs(); }
+    else if (b.id === 'btn-add-member') openMember();
+    else if (d.editMember) openMember(d.editMember);
+    else if (d.closeModal) closeModal(d.closeModal);
+    else if (b.id === 'btn-add-med') openForm('meds');
+    else if (b.id === 'btn-add-apt') openForm('apts');
+    else if (b.id === 'btn-add-exam') openForm('exams');
+    else if (b.id === 'btn-add-time') addTime();
+    else if ('removeTime' in d) b.parentElement.remove();
+    else if (d.edit) openForm(...d.edit.split(':'));
+    else if (d.del) {
+      const [col, id] = d.del.split(':');
+      if (!confirm('¿Eliminar este registro? No se puede deshacer.')) return;
+      if (col === 'meds') data.takes.filter(t => t.medId === id).forEach(t => del('takes', t.id));
+      del(col, id); renderAll(); toast('Eliminado');
+    } else if (d.take) {
+      const [medId, slot] = d.take.split('|'), m = data.meds.find(x => x.id === medId);
+      if (!m) return;
+      put('takes', { id: takeId(medId, slot), medId, date: iso(), slot, at: h12(hm()), ts: Date.now(), counted: stockOf(m) > 0 });
+      renderAll(); toast(`Registrado: ${m.name}`);
+    } else if (d.undo) {
+      const t = data.takes.find(x => x.id === d.undo), m = t && data.meds.find(x => x.id === t.medId);
+      if (!m) return;
+      if (t.counted && t.ts <= m.stockAt) put('meds', { ...m, stock: m.stock + 1 });
+      del('takes', t.id); renderAll(); toast('Toma deshecha');
+    } else if (d.restock) {
+      const m = data.meds.find(x => x.id === d.restock);
+      $('restock-med-id').value = m.id; $('restock-amount').value = stockOf(m);
+      $('restock-med-name').textContent = `${m.name} (${nameOf(m.personId)}) · Quedan ${stockOf(m)}`;
+      openModal('modal-restock');
+    } else if (d.quickRestock) {
+      const m = data.meds.find(x => x.id === $('restock-med-id').value);
+      if (m) restock(m.id, stockOf(m) + Number(d.quickRestock));
+    } else if (d.toggle) { open.has(d.toggle) ? open.delete(d.toggle) : open.add(d.toggle); renderApts(); }
+    else if (d.cycle) { const x = data.exams.find(v => v.id === d.cycle); put('exams', { ...x, status: STATUS[(STATUS.indexOf(x.status) + 1) % 3] }); renderExams(); }
+    else if (d.gcalApt) gcal(aptEvent(data.apts.find(a => a.id === d.gcalApt)));
+    else if (d.icsApt) ics('cita.ics', [aptEvent(data.apts.find(a => a.id === d.icsApt))]);
+    else if (d.gcalMed) { const [id, t] = d.gcalMed.split('|'); gcal(medEvent(data.meds.find(m => m.id === id), t)); }
+    else if (d.icsMed) { const m = data.meds.find(x => x.id === d.icsMed); ics('medicamento.ics', m.times.map(t => medEvent(m, t))); }
+    else if (d.font) { prefs.font = d.font; savePrefs(); renderHeader(); }
+    else if (b.id === 'btn-toggle-contrast') { prefs.contrast = !prefs.contrast; savePrefs(); renderHeader(); }
+    else if (b.id === 'btn-mode-paciente' || b.id === 'btn-mode-cuidador') { prefs.view = b.id.slice(9); savePrefs(); renderAll(); }
+    else if (b.id === 'btn-open-summary') { $('print-summary-area').textContent = summary(); openModal('modal-summary'); }
+    else if (b.id === 'btn-copy-summary') navigator.clipboard.writeText($('print-summary-area').textContent).then(() => toast('Resumen copiado'), () => toast('No se pudo copiar'));
+    else if (b.id === 'btn-whatsapp-summary') window.open('https://wa.me/?text=' + encodeURIComponent($('print-summary-area').textContent), '_blank', 'noopener');
+    else if (b.id === 'btn-print-summary') window.print();
+    else if (b.id === 'btn-download-backup') { downloadFile(`respaldo-medico-familiar-${iso()}.json`, JSON.stringify({ version: 4, ...data }, null, 2), 'application/json'); toast('Respaldo descargado'); }
+    else if (b.id === 'btn-import-backup') { $('input-import-backup').value = ''; $('input-import-backup').click(); }
+    else if (b.id === 'btn-login') cloud?.signIn();
+    else if (b.id === 'btn-logout') cloud?.signOut();
+  });
+
+  document.addEventListener('change', e => {
+    const { check, field } = e.target.dataset;
+    if (!check && !field) return;
+    const [id, key] = (check || field).split(':'), a = data.apts.find(x => x.id === id);
+    if (!a) return;
+    put('apts', check ? { ...a, checklist: { ...a.checklist, [key]: e.target.checked } } : { ...a, [key]: e.target.value });
+  });
+
+  $('input-import-backup').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const raw = JSON.parse(await file.text());
+      if (!Array.isArray(raw.members) || !Array.isArray(raw.version === 4 ? raw.meds : raw.medications)) return toast('El archivo no es un respaldo válido');
+      const next = normalize(raw);
+      if (!confirm('Importar REEMPLAZA los datos actuales' + (window.CMF_CONFIG ? ' para toda la familia' : '') + '. ¿Continuar?')) return;
+      COLS.forEach(c => {
+        const keep = new Set(next[c].map(x => x.id));
+        data[c].filter(x => !keep.has(x.id)).forEach(x => del(c, x.id));
+        next[c].forEach(x => put(c, x));
+      });
+      renderAll(); toast('Respaldo restaurado');
+    } catch { toast('No se pudo leer el archivo'); }
+  });
+
+  /* ---------- Sincronización e instalación ---------- */
+  $('storage-note').textContent = window.CMF_CONFIG ? 'Los datos se guardan en este equipo y se sincronizan con su familia al iniciar sesión.' : 'Los datos se guardan solo en este equipo. Descargue un respaldo de vez en cuando.';
+  if (window.CMF_CONFIG && window.CMF_createSync) {
+    window.CMF_createSync(window.CMF_CONFIG, {
+      cols: COLS,
+      status(text, u) {
+        user = u; $('sync-chip').textContent = text;
+        $('btn-login').classList.toggle('hidden', !!u);
+        $('btn-logout').classList.toggle('hidden', !u);
+      },
+      local: () => data,
+      queue: () => read(OUT, []),
+      clearQueue: () => localStorage.removeItem(OUT),
+      linked: () => !!localStorage.getItem(LINK),
+      setLinked() { write(LINK, 1); },
+      backup() { write(KEY + '_antes_de_sincronizar', { version: 4, ...data }); },
+      remote(col, list) { data[col] = list.map(SHAPE[col]); save(); renderAll(); }
+    }).then(c => cloud = c).catch(() => { $('sync-chip').textContent = 'Sin conexión con la nube: los cambios se guardan en este equipo.'; });
+  }
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+  setInterval(() => { renderToday(); $('header-date').textContent = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(); });
+
+  $('vital-date').value = iso();
+  save(); renderAll();
+})();

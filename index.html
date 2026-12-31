@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="es" data-font-scale="normal" data-contrast="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control Médico Familiar</title>
+  <meta name="theme-color" content="#2D6A4F" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,500;0,600;1,400&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="min-h-screen" data-view-mode="cuidador">
+  <div class="max-w-5xl mx-auto px-3 sm:px-6 py-3 sm:py-8 space-y-4 sm:space-y-6">
+    <header class="cm-card p-4 sm:p-6 space-y-3">
+      <div>
+        <h1 class="font-serif-editorial text-xl sm:text-3xl font-semibold">Control Médico Familiar</h1>
+        <p id="header-date" class="text-sm first-letter:uppercase" style="color: var(--cm-muted);"></p>
+        <p id="sync-chip" class="text-xs font-semibold mt-1" role="status" style="color: var(--cm-accent);"></p>
+      </div>
+      <div id="person-filter-bar" class="flex flex-wrap gap-2" aria-label="¿A quién estamos revisando?"></div>
+      <details class="border-t pt-2" style="border-color: var(--cm-border);">
+        <summary class="text-sm font-semibold py-2">⚙️ Ajustes</summary>
+        <div class="space-y-3 pt-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-semibold">Vista:</span>
+            <button id="btn-mode-paciente" type="button" class="cm-btn cm-btn-soft cm-btn-sm">Adulto mayor</button>
+            <button id="btn-mode-cuidador" type="button" class="cm-btn cm-btn-soft cm-btn-sm">Cuidador</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-semibold">Letra:</span>
+            <button type="button" data-font="normal" class="cm-btn cm-btn-soft cm-btn-sm">A</button>
+            <button type="button" data-font="large" class="cm-btn cm-btn-soft cm-btn-sm">A+</button>
+            <button type="button" data-font="xlarge" class="cm-btn cm-btn-soft cm-btn-sm">A++</button>
+            <button id="btn-toggle-contrast" type="button" class="cm-btn cm-btn-soft cm-btn-sm">Alto contraste</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-open-summary" type="button" class="cm-btn cm-btn-soft cm-btn-sm">Resumen médico</button>
+            <button id="btn-download-backup" type="button" class="cm-btn cm-btn-soft cm-btn-sm caregiver-only">Descargar respaldo</button>
+            <button id="btn-import-backup" type="button" class="cm-btn cm-btn-soft cm-btn-sm caregiver-only">Importar respaldo</button>
+            <button id="btn-login" type="button" class="cm-btn cm-btn-primary cm-btn-sm hidden">Entrar con Google</button>
+            <button id="btn-logout" type="button" class="cm-btn cm-btn-soft cm-btn-sm hidden caregiver-only">Cerrar sesión</button>
+            <input id="input-import-backup" type="file" accept="application/json,.json" class="hidden" />
+          </div>
+        </div>
+      </details>
+    </header>
+
+    <nav class="tabs caregiver-only" role="tablist" aria-label="Secciones">
+      <button type="button" role="tab" data-tab="hoy" class="tab-btn">Hoy</button>
+      <button type="button" role="tab" data-tab="medicamentos" class="tab-btn">Medicinas</button>
+      <button type="button" role="tab" data-tab="citas" class="tab-btn">Citas</button>
+      <button type="button" role="tab" data-tab="examenes" class="tab-btn">Exámenes</button>
+      <button type="button" role="tab" data-tab="signos" class="tab-btn">Signos</button>
+    </nav>
+
+    <!-- =================================================================
+         PANEL 1: HOY
+         ================================================================= -->
+    <main id="panel-hoy" class="space-y-6">
+      <!-- Ficha de emergencia siempre visible -->
+      
+
+      <!-- Medicamentos de hoy -->
+      <section class="cm-card p-5 sm:p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="font-serif-editorial text-xl sm:text-2xl font-semibold">Medicamentos de hoy</h2>
+            <p id="today-meds-subtitle" class="text-sm sm:text-base mt-0.5" style="color: var(--cm-muted);"></p>
+          </div>
+          <span id="today-meds-badge" class="px-3.5 py-1.5 rounded-full text-sm font-semibold tabular-nums" style="background-color: var(--cm-accent-soft); color: var(--cm-accent);">0/0 tomados</span>
+        </div>
+        <div id="today-meds-list" class="space-y-3"></div>
+      </section>
+
+      <!-- Próxima cita -->
+      <section class="cm-card p-5 sm:p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="font-serif-editorial text-xl sm:text-2xl font-semibold">Próxima cita médica</h2>
+          <button type="button" data-jump-tab="citas" class="text-sm font-semibold underline cursor-pointer caregiver-only" style="color: var(--cm-accent);">Ver todas</button>
+        </div>
+        <div id="today-next-apt"></div>
+      </section>
+
+      <!-- Fichas de emergencia -->
+      <section id="emergency-card-section"></section>
+    </main>
+
+    <!-- =================================================================
+         PANEL 2: MEDICAMENTOS
+         ================================================================= -->
+    <section id="panel-medicamentos" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="font-serif-editorial text-2xl font-semibold">Medicamentos registrados</h2>
+          <p class="text-sm sm:text-base" style="color: var(--cm-muted);">Dosis, horarios e inventario para reponer a tiempo.</p>
+        </div>
+        <button id="btn-add-med" type="button" class="cm-btn cm-btn-primary">+ Agregar medicamento</button>
+      </div>
+      <div id="meds-list" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      <div class="cm-card p-5 space-y-3">
+        <h3 class="font-serif-editorial text-lg font-semibold">Historial de tomas (últimos 7 días)</h3>
+        <div id="history-list" class="space-y-3 text-sm"></div>
+      </div>
+    </section>
+
+    <!-- =================================================================
+         PANEL 3: CITAS MÉDICAS
+         ================================================================= -->
+    <section id="panel-citas" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="font-serif-editorial text-2xl font-semibold">Citas médicas</h2>
+          <p class="text-sm sm:text-base" style="color: var(--cm-muted);">Checklist, notas y recordatorio en su calendario.</p>
+        </div>
+        <button id="btn-add-apt" type="button" class="cm-btn cm-btn-primary">+ Agendar cita</button>
+      </div>
+      <div id="apts-list" class="space-y-4"></div>
+    </section>
+
+    <!-- =================================================================
+         PANEL 4: EXÁMENES Y RESULTADOS
+         ================================================================= -->
+    <section id="panel-examenes" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="font-serif-editorial text-2xl font-semibold">Exámenes y resultados</h2>
+          <p class="text-sm sm:text-base" style="color: var(--cm-muted);">Sigue si el examen está pendiente, listo o ya revisado por el médico.</p>
+        </div>
+        <button id="btn-add-exam" type="button" class="cm-btn cm-btn-primary">+ Registrar examen</button>
+      </div>
+      <div id="exams-list" class="space-y-4"></div>
+    </section>
+
+    <!-- =================================================================
+         PANEL 5: SIGNOS VITALES CON TENDENCIA
+         ================================================================= -->
+    <section id="panel-signos" class="hidden space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="font-serif-editorial text-2xl font-semibold">Signos vitales</h2>
+          <p class="text-sm sm:text-base" style="color: var(--cm-muted);">Registra presión, pulso, glucosa y peso para ver su tendencia.</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <!-- Formulario rápido -->
+        <form id="form-vital" class="lg:col-span-5 cm-card p-5 space-y-3.5">
+          <h3 class="font-serif-editorial text-lg font-semibold">Nuevo registro</h3>
+          <div>
+            <label for="vital-person" class="text-sm font-semibold block mb-1">Familiar</label>
+            <select id="vital-person" class="cm-input"></select>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="vital-type" class="text-sm font-semibold block mb-1">Tipo</label>
+              <select id="vital-type" class="cm-input">
+                <option value="presion">Presión arterial</option>
+                <option value="pulso">Pulso (lpm)</option>
+                <option value="glucosa">Glucosa (mg/dL)</option>
+                <option value="peso">Peso (kg)</option>
+              </select>
+            </div>
+            <div>
+              <label for="vital-date" class="text-sm font-semibold block mb-1">Fecha</label>
+              <input id="vital-date" type="date" required class="cm-input tabular-nums" />
+            </div>
+          </div>
+          <div>
+            <label id="vital-value-label" for="vital-value" class="text-sm font-semibold block mb-1">Valor (ej. 120/80)</label>
+            <input id="vital-value" type="text" required placeholder="Ej. 122/78" class="cm-input tabular-nums" />
+          </div>
+          <div>
+            <label for="vital-note" class="text-sm font-semibold block mb-1">Nota breve (opcional)</label>
+            <input id="vital-note" type="text" placeholder="Ej. En reposo, antes del desayuno" class="cm-input" />
+          </div>
+          <button type="submit" class="cm-btn cm-btn-primary w-full">Guardar medición</button>
+        </form>
+
+        <!-- Gráfico SVG y últimas mediciones -->
+        <div class="lg:col-span-7 space-y-4">
+          <div class="cm-card p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="font-serif-editorial text-lg font-semibold">Tendencia reciente</h3>
+              <select id="vital-chart-type" class="cm-input" style="width: auto; min-height: 40px; padding: 6px 12px; font-size: 0.9rem;">
+                <option value="presion">Presión (sistólica)</option>
+                <option value="pulso">Pulso (lpm)</option>
+                <option value="glucosa">Glucosa (mg/dL)</option>
+                <option value="peso">Peso (kg)</option>
+              </select>
+            </div>
+            <div id="vitals-chart-container" class="w-full overflow-hidden"></div>
+          </div>
+
+          <div class="cm-card p-5 space-y-3">
+            <h3 class="font-serif-editorial text-lg font-semibold">Últimas mediciones</h3>
+            <div id="vitals-history-list" class="space-y-2.5"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="pt-4 pb-6 text-center text-xs sm:text-sm space-y-1" style="color: var(--cm-muted);">
+      <p id="storage-note"></p>
+      <p>Aviso: esta herramienta apoya el seguimiento familiar y no reemplaza las indicaciones de un médico.</p>
+    </footer>
+  </div>
+  <!-- =================================================================
+       MODAL: AGREGAR / EDITAR FAMILIAR
+       ================================================================= -->
+  <div id="modal-member" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="cm-card w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-member-title" class="font-serif-editorial text-xl font-semibold">Agregar familiar</h3>
+        <button type="button" data-close-modal="modal-member" class="text-2xl leading-none px-2 cursor-pointer">&times;</button>
+      </div>
+      <form id="form-member" class="space-y-3.5">
+        <input type="hidden" id="member-edit-id" />
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="member-name" class="text-sm font-semibold block mb-1">Nombre *</label>
+            <input id="member-name" type="text" required class="cm-input" placeholder="Ej. Laura" />
+          </div>
+          <div>
+            <label for="member-role" class="text-sm font-semibold block mb-1">Parentesco / rol</label>
+            <input id="member-role" type="text" class="cm-input" placeholder="Ej. Mamá, Papá, Hermana" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="member-blood" class="text-sm font-semibold block mb-1">Tipo de sangre</label>
+            <input id="member-blood" type="text" class="cm-input" placeholder="Ej. O+" />
+          </div>
+          <div>
+            <label for="member-eps" class="text-sm font-semibold block mb-1">EPS / Seguro</label>
+            <input id="member-eps" type="text" class="cm-input" placeholder="Ej. Sura / Sanitas" />
+          </div>
+        </div>
+        <div>
+          <label for="member-allergies" class="text-sm font-semibold block mb-1">Alergias</label>
+          <input id="member-allergies" type="text" class="cm-input" placeholder="Ej. Penicilina / Ninguna conocida" />
+        </div>
+        <div>
+          <label for="member-conditions" class="text-sm font-semibold block mb-1">Condiciones importantes</label>
+          <input id="member-conditions" type="text" class="cm-input" placeholder="Ej. Hipertensión, Diabetes tipo 2" />
+        </div>
+        <div>
+          <label for="member-emergency" class="text-sm font-semibold block mb-1">Contacto de emergencia</label>
+          <input id="member-emergency" type="text" class="cm-input" placeholder="Ej. Diego · 300 000 0000" />
+        </div>
+        <button type="button" id="btn-del-member" class="cm-btn cm-btn-danger cm-btn-sm hidden">Eliminar familiar</button>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" data-close-modal="modal-member" class="cm-btn cm-btn-soft">Cancelar</button>
+          <button type="submit" class="cm-btn cm-btn-primary">Guardar familiar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       MODAL: REPONER STOCK DE MEDICAMENTO
+       ================================================================= -->
+  <div id="modal-restock" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="cm-card w-full max-w-sm p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-serif-editorial text-xl font-semibold">Reponer unidades</h3>
+        <button type="button" data-close-modal="modal-restock" class="text-2xl leading-none px-2 cursor-pointer">&times;</button>
+      </div>
+      <p id="restock-med-name" class="text-sm font-semibold" style="color: var(--cm-muted);"></p>
+      <div class="grid grid-cols-3 gap-2">
+        <button type="button" data-quick-restock="15" class="cm-btn cm-btn-soft">+15</button>
+        <button type="button" data-quick-restock="30" class="cm-btn cm-btn-soft">+30</button>
+        <button type="button" data-quick-restock="60" class="cm-btn cm-btn-soft">+60</button>
+      </div>
+      <form id="form-restock" class="space-y-3">
+        <input type="hidden" id="restock-med-id" />
+        <div>
+          <label for="restock-amount" class="text-sm font-semibold block mb-1">O escribe el nuevo total</label>
+          <input id="restock-amount" type="number" min="0" required class="cm-input tabular-nums" />
+        </div>
+        <div class="flex justify-end gap-2 pt-1">
+          <button type="button" data-close-modal="modal-restock" class="cm-btn cm-btn-soft">Cancelar</button>
+          <button type="submit" class="cm-btn cm-btn-primary">Actualizar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       MODAL: AGREGAR MEDICAMENTO
+       ================================================================= -->
+  <div id="modal-med" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="cm-card w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-med-title" class="font-serif-editorial text-xl font-semibold">Agregar medicamento</h3>
+        <button type="button" data-close-modal="modal-med" class="text-2xl leading-none px-2 cursor-pointer">&times;</button>
+      </div>
+      <form id="form-med" class="space-y-3.5">
+        <input type="hidden" id="med-edit-id" />
+        <div>
+          <label for="med-person" class="text-sm font-semibold block mb-1">Familiar *</label>
+          <select id="med-person" class="cm-input"></select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="med-name" class="text-sm font-semibold block mb-1">Medicamento *</label>
+            <input id="med-name" type="text" required class="cm-input" placeholder="Ej. Losartán" />
+          </div>
+          <div>
+            <label for="med-dose" class="text-sm font-semibold block mb-1">Dosis *</label>
+            <input id="med-dose" type="text" required class="cm-input" placeholder="Ej. 50 mg" />
+          </div>
+        </div>
+        <fieldset>
+          <legend class="text-sm font-semibold mb-1">Horarios de toma *</legend>
+          <div id="med-times" class="space-y-2"></div>
+          <button type="button" id="btn-add-time" class="cm-btn cm-btn-soft cm-btn-sm mt-2">+ Otra hora</button>
+        </fieldset>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="med-stock" class="text-sm font-semibold block mb-1">Stock actual</label>
+            <input id="med-stock" type="number" min="0" value="30" class="cm-input tabular-nums" />
+          </div>
+          <div>
+            <label for="med-threshold" class="text-sm font-semibold block mb-1">Avisar si baja de</label>
+            <input id="med-threshold" type="number" min="1" value="7" class="cm-input tabular-nums" />
+          </div>
+        </div>
+        <div>
+          <label for="med-notes" class="text-sm font-semibold block mb-1">Indicaciones</label>
+          <input id="med-notes" type="text" class="cm-input" placeholder="Ej. Tomar con agua después del desayuno" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" data-close-modal="modal-med" class="cm-btn cm-btn-soft">Cancelar</button>
+          <button type="submit" class="cm-btn cm-btn-primary">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       MODAL: AGENDAR CITA
+       ================================================================= -->
+  <div id="modal-apt" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="cm-card w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-apt-title" class="font-serif-editorial text-xl font-semibold">Agendar cita médica</h3>
+        <button type="button" data-close-modal="modal-apt" class="text-2xl leading-none px-2 cursor-pointer">&times;</button>
+      </div>
+      <form id="form-apt" class="space-y-3.5">
+        <input type="hidden" id="apt-edit-id" />
+        <div>
+          <label for="apt-person" class="text-sm font-semibold block mb-1">Familiar *</label>
+          <select id="apt-person" class="cm-input"></select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="apt-specialty" class="text-sm font-semibold block mb-1">Especialidad *</label>
+            <input id="apt-specialty" type="text" required class="cm-input" placeholder="Ej. Cardiología" />
+          </div>
+          <div>
+            <label for="apt-doctor" class="text-sm font-semibold block mb-1">Médico</label>
+            <input id="apt-doctor" type="text" class="cm-input" placeholder="Ej. Dr. Gómez" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="apt-date" class="text-sm font-semibold block mb-1">Fecha *</label>
+            <input id="apt-date" type="date" required class="cm-input tabular-nums" />
+          </div>
+          <div>
+            <label for="apt-time" class="text-sm font-semibold block mb-1">Hora *</label>
+            <input id="apt-time" type="time" required class="cm-input tabular-nums" />
+          </div>
+        </div>
+        <div>
+          <label for="apt-location" class="text-sm font-semibold block mb-1">Lugar / Dirección</label>
+          <input id="apt-location" type="text" class="cm-input" placeholder="Ej. Clínica del Country, Cons. 304" />
+        </div>
+        <div>
+          <label for="apt-prep" class="text-sm font-semibold block mb-1">Qué llevar / recordatorio</label>
+          <input id="apt-prep" type="text" class="cm-input" placeholder="Ej. Llevar últimos exámenes y orden médica" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" data-close-modal="modal-apt" class="cm-btn cm-btn-soft">Cancelar</button>
+          <button type="submit" class="cm-btn cm-btn-primary">Guardar cita</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       MODAL: REGISTRAR EXAMEN
+       ================================================================= -->
+  <div id="modal-exam" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="cm-card w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-exam-title" class="font-serif-editorial text-xl font-semibold">Registrar examen</h3>
+        <button type="button" data-close-modal="modal-exam" class="text-2xl leading-none px-2 cursor-pointer">&times;</button>
+      </div>
+      <form id="form-exam" class="space-y-3.5">
+        <input type="hidden" id="exam-edit-id" />
+        <div>
+          <label for="exam-person" class="text-sm font-semibold block mb-1">Familiar *</label>
+          <select id="exam-person" class="cm-input"></select>
+        </div>
+        <div>
+          <label for="exam-title" class="text-sm font-semibold block mb-1">Nombre del examen *</label>
+          <input id="exam-title" type="text" required class="cm-input" placeholder="Ej. Perfil lipídico" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label for="exam-date" class="text-sm font-semibold block mb-1">Fecha</label>
+            <input id="exam-date" type="date" required class="cm-input tabular-nums" />
+          </div>
+          <div>
+            <label for="exam-status" class="text-sm font-semibold block mb-1">Estado</label>
+            <select id="exam-status" class="cm-input">
+              <option value="Pendiente">Pendiente</option>
+              <option value="Resultado listo">Resultado listo</option>
+              <option value="Revisado por el médico">Revisado por el médico</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label for="exam-notes" class="text-sm font-semibold block mb-1">Notas / resultado</label>
+          <textarea id="exam-notes" rows="2" class="cm-input" placeholder="Ej. Colesterol normal, llevar a control"></textarea>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" data-close-modal="modal-exam" class="cm-btn cm-btn-soft">Cancelar</button>
+          <button type="submit" class="cm-btn cm-btn-primary">Guardar examen</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- =================================================================
+       MODAL: RESUMEN PARA EL MÉDICO / WHATSAPP
+       ================================================================= -->
+  <div id="modal-summary" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="cm-card w-full max-w-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between no-print">
+        <h3 class="font-serif-editorial text-xl font-semibold">Resumen médico</h3>
+        <button type="button" data-close-modal="modal-summary" class="text-2xl leading-none px-2 cursor-pointer">&times;</button>
+      </div>
+      <div id="print-summary-area" class="p-4 rounded-xl border whitespace-pre-wrap text-sm sm:text-base leading-relaxed" style="background-color: var(--cm-bg); border-color: var(--cm-border);"></div>
+      <div class="flex flex-wrap justify-end gap-2.5 no-print">
+        <button id="btn-copy-summary" type="button" class="cm-btn cm-btn-soft">Copiar texto</button>
+        <button id="btn-whatsapp-summary" type="button" class="cm-btn cm-btn-soft">Enviar por WhatsApp</button>
+        <button id="btn-print-summary" type="button" class="cm-btn cm-btn-primary">Imprimir / PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cm-toast" role="status" aria-live="polite"></div>
+  <script src="config.js"></script>
+  <script src="sync.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
