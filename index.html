@@ -98,7 +98,10 @@
           <h2 class="font-serif-editorial text-2xl font-semibold">Medicamentos registrados</h2>
           <p class="text-sm sm:text-base" style="color: var(--cm-muted);">Dosis, horarios e inventario para reponer a tiempo.</p>
         </div>
-        <button id="btn-add-med" type="button" class="cm-btn cm-btn-primary">+ Agregar medicamento</button>
+        <div class="flex flex-wrap gap-2">
+          <button id="btn-scan" type="button" class="cm-btn cm-btn-soft">📷 Escanear caja</button>
+          <button id="btn-add-med" type="button" class="cm-btn cm-btn-primary">+ Agregar medicamento</button>
+        </div>
       </div>
       <div id="meds-list" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
       <div class="cm-card p-5 space-y-3">
@@ -275,6 +278,7 @@
         <button type="button" data-quick-restock="30" class="cm-btn cm-btn-soft">+30</button>
         <button type="button" data-quick-restock="60" class="cm-btn cm-btn-soft">+60</button>
       </div>
+      <button type="button" id="btn-add-box" class="cm-btn cm-btn-primary w-full hidden"></button>
       <form id="form-restock" class="space-y-3">
         <input type="hidden" id="restock-med-id" />
         <div>
@@ -314,6 +318,14 @@
             <input id="med-dose" type="text" required class="cm-input" placeholder="Ej. 50 mg" />
           </div>
         </div>
+        <div>
+          <label for="med-barcode" class="text-sm font-semibold block mb-1">Código de barras</label>
+          <div class="flex gap-2"><input id="med-barcode" inputmode="numeric" class="cm-input"/><button type="button" id="btn-scan-form" class="cm-btn cm-btn-soft">📷 Escanear</button></div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label for="med-box" class="text-sm font-semibold block mb-1">Unidades por caja</label><input id="med-box" class="cm-input" type="number" min="0"/></div>
+          <div><label for="med-per" class="text-sm font-semibold block mb-1">Unidades por toma</label><input id="med-per" class="cm-input" type="number" min="0.25" step="0.25" value="1"/></div>
+        </div>
         <fieldset>
           <legend class="text-sm font-semibold mb-1">Horarios de toma *</legend>
           <div id="med-times" class="space-y-2"></div>
@@ -333,6 +345,9 @@
           <label for="med-notes" class="text-sm font-semibold block mb-1">Indicaciones</label>
           <input id="med-notes" type="text" class="cm-input" placeholder="Ej. Tomar con agua después del desayuno" />
         </div>
+        <div><label for="med-generic" class="text-sm font-semibold block mb-1">Principio activo</label><input id="med-generic" class="cm-input" placeholder="Ej. Losartán"/></div>
+        <div><label for="med-purpose" class="text-sm font-semibold block mb-1">Para qué lo toma</label><input id="med-purpose" class="cm-input" placeholder="Ej. Presión alta"/></div>
+        <div><label for="med-watch" class="text-sm font-semibold block mb-1">Qué vigilar (según el médico o farmacéutico)</label><input id="med-watch" class="cm-input" /></div>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" data-close-modal="modal-med" class="cm-btn cm-btn-soft">Cancelar</button>
           <button type="submit" class="cm-btn cm-btn-primary">Guardar</button>
@@ -465,6 +480,15 @@
       </div>
       <img id="file-image" alt="Archivo adjunto" class="w-full h-auto rounded-xl" />
       <a id="file-link" class="cm-btn cm-btn-primary w-full">Descargar / abrir archivo</a>
+    </div>
+  </div>
+  <div id="modal-scan" class="cm-modal-backdrop hidden" role="dialog" aria-modal="true" style="z-index:70">
+    <div class="cm-card w-full max-w-md p-4 space-y-3 max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between"><h3 class="font-semibold">Escanear código</h3><button type="button" data-close-modal="modal-scan" class="text-2xl px-3" aria-label="Cerrar">&times;</button></div>
+      <video id="scan-video" class="w-full rounded-xl hidden" playsinline muted></video>
+      <p id="scan-msg" class="text-sm" role="status"></p>
+      <div id="scan-choices" class="space-y-2"></div>
+      <div class="flex gap-2"><input id="scan-code" inputmode="numeric" class="cm-input" aria-label="Números del código" placeholder="O escriba los números"/><button type="button" id="btn-scan-ok" class="cm-btn cm-btn-soft">Usar</button></div>
     </div>
   </div>
   <div id="cm-toast" role="status" aria-live="polite"></div>

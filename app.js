@@ -1,6 +1,6 @@
 (() => {
   const KEY = 'cmf_v4', OLD = 'control_medico_familiar_v3', PREFS = 'cmf_prefs', OUT = 'cmf_outbox', LINK = 'cmf_linked';
-  const COLS = ['members', 'meds', 'apts', 'exams', 'vitals', 'takes', 'files'];
+  const COLS = ['members', 'meds', 'apts', 'exams', 'vitals', 'takes', 'files', 'entries'];
   const MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
   const CHUNK = 700000, MAX_MB = 5;
   const LABELS = { presion: 'Presión arterial', pulso: 'Pulso (lpm)', glucosa: 'Glucosa (mg/dL)', peso: 'Peso (kg)' };
@@ -33,11 +33,12 @@
 
   const SHAPE = {
     members: r => ({ id: cid(r.id), name: str(r.name), role: str(r.role), bloodType: str(r.bloodType), eps: str(r.eps), allergies: str(r.allergies), conditions: str(r.conditions), emergencyContact: str(r.emergencyContact) }),
-    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7) }),
+    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7), perTake: num(r.perTake, 1) || 1, barcode: str(r.barcode).replace(/\D/g, '').slice(0, 14), boxUnits: num(r.boxUnits), generic: str(r.generic), purpose: str(r.purpose), watch: str(r.watch) }),
+    entries: r => ({ id: cid(r.id), medId: cid(r.medId), qty: Number(r.qty) || 0, kind: ['inicial', 'compra', 'ajuste'].includes(r.kind) ? r.kind : 'ajuste', date: date(r.date), ts: num(r.ts) }),
     apts: r => ({ id: cid(r.id), personId: cid(r.personId), specialty: str(r.specialty), doctor: str(r.doctor), date: date(r.date), time: time(r.time), location: str(r.location), prep: str(r.prep), questions: str(r.questions), postNotes: str(r.postNotes), checklist: Object.fromEntries(['ayuno', 'orden', 'autorizacion', 'documento'].map(k => [k, !!r.checklist?.[k]])) }),
     exams: r => ({ id: cid(r.id), personId: cid(r.personId), title: str(r.title), date: date(r.date), status: STATUS.includes(r.status) ? r.status : STATUS[0], notes: str(r.notes) }),
     vitals: r => ({ id: cid(r.id), personId: cid(r.personId), type: LABELS[r.type] ? r.type : 'presion', value: str(r.value), date: date(r.date), note: str(r.note) }),
-    takes: r => ({ id: cid(r.id), medId: cid(r.medId), date: date(r.date), slot: time(r.slot), at: str(r.at), ts: num(r.ts), counted: !!r.counted }),
+    takes: r => ({ id: cid(r.id), medId: cid(r.medId), date: date(r.date), slot: time(r.slot), at: str(r.at), ts: num(r.ts), counted: !!r.counted, qty: num(r.qty, 1) }),
     files: r => ({ id: cid(r.id), col: ['exams', 'apts', 'meds'].includes(r.col) ? r.col : 'exams', parentId: cid(r.parentId), name: str(r.name), mime: MIMES.includes(r.mime) ? r.mime : 'application/pdf', parts: Math.min(20, num(r.parts, 1)), ts: num(r.ts) })
   };
 
@@ -198,7 +199,9 @@
   const member = id => data.members.find(m => m.id === id);
   const nameOf = id => member(id)?.name || 'Sin asignar';
   const visible = list => list.filter(x => prefs.person === 'all' || x.personId === prefs.person);
-  const stockOf = med => Math.max(0, med.stock - data.takes.filter(t => t.medId === med.id && t.counted && t.ts > med.stockAt).length);
+  const stockOf = med => Math.max(0, med.stock - data.takes.filter(t => t.medId === med.id && t.counted && t.ts > med.stockAt).reduce((s, t) => s + t.qty, 0));
+  const fmt = n => Number(n.toFixed(2)).toLocaleString('es-CO');
+  const addEntry = (medId, qty, kind) => qty && put('entries', { id: uid('e'), medId, qty, kind, date: iso(), ts: Date.now() });
   const takeId = (medId, slot, d = iso()) => `${d}_${medId}_${slot.replace(':', '')}`;
   const byWhen = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);
   const isPast = a => `${a.date}T${a.time || '23:59'}` < `${iso()}T${hm()}`;
@@ -297,6 +300,15 @@
       <h3 class="font-serif-editorial text-xl font-semibold">${esc(m.name)}</h3>
       <p style="color:var(--cm-muted)">Dosis: ${esc(m.dose)}</p>${m.notes ? `<p class="text-sm">${esc(m.notes)}</p>` : ''}
       <div>${stockBadge(m)}</div>
+      ${inventory(m)}
+      <details class="text-sm"><summary class="underline py-2">ℹ️ Información del medicamento</summary>
+        <div class="space-y-2">
+          ${m.generic ? `<p><strong>Principio activo:</strong> ${esc(m.generic)}</p>` : ''}
+          <p><strong>Para qué lo toma:</strong> ${esc(m.purpose || 'Sin registrar')}</p>
+          <p><strong>Qué vigilar:</strong> ${esc(m.watch || 'Sin registrar. Pregunte al médico o farmacéutico.')}</p>
+          <a class="cm-btn cm-btn-soft cm-btn-sm" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent('site:medlineplus.gov/spanish ' + (m.generic || m.name))}">Qué es y efectos secundarios (MedlinePlus)</a>
+          <p style="color:var(--cm-muted)">No suspenda ni cambie la dosis sin hablar con el médico.</p>
+        </div></details>
       <div class="flex flex-wrap gap-2 pt-2">${btn('restock', m.id, '+ Reponer')}${btn('edit', 'meds:' + m.id, 'Editar')}${del_('meds', m.id)}</div>
       <details class="text-sm"><summary class="underline py-2">Poner recordatorio diario en el calendario</summary>
         <div class="flex flex-wrap gap-2 pt-1">${m.times.map(t => btn('gcal-med', `${m.id}|${t}`, `Google ${h12(t)}`)).join('')}${btn('ics-med', m.id, 'Archivo .ics')}</div></details>
@@ -400,6 +412,77 @@
     return out.join('\n').trim();
   }
 
+  function inventory(m) {
+    const list = data.entries.filter(e => e.medId === m.id).sort((a, b) => b.ts - a.ts);
+    const bought = list.filter(e => e.kind !== 'ajuste').reduce((s, e) => s + e.qty, 0);
+    const used = data.takes.filter(t => t.medId === m.id && t.counted).reduce((s, t) => s + t.qty, 0);
+    const left = stockOf(m), daily = m.times.length * m.perTake;
+    const names = { inicial: 'Inicial', compra: 'Entrada', ajuste: 'Ajuste' };
+    return `<div class="text-sm space-y-1">
+      <p>Entraron <strong>${fmt(bought)}</strong> · Tomadas <strong>${fmt(used)}</strong> · Quedan <strong>${fmt(left)}</strong></p>
+      ${daily ? `<p>Alcanza para unos <strong>${Math.floor(left / daily)} días</strong>.</p>` : ''}
+      ${list.length ? `<details><summary class="underline py-1">Ver entradas y ajustes</summary>${list.slice(0, 15).map(e => `<p>${human(e.date)} · ${names[e.kind]}: ${e.qty > 0 ? '+' : ''}${fmt(e.qty)}</p>`).join('')}</details>` : ''}
+    </div>`;
+  }
+
+  function openRestock(id) {
+    const m = data.meds.find(x => x.id === id);
+    $('restock-med-id').value = m.id; $('restock-amount').value = stockOf(m);
+    $('restock-med-name').textContent = `${m.name} (${nameOf(m.personId)}) · Quedan ${fmt(stockOf(m))}`;
+    $('btn-add-box').textContent = `Sumar una caja (+${m.boxUnits})`;
+    $('btn-add-box').classList.toggle('hidden', !m.boxUnits);
+    openModal('modal-restock');
+  }
+
+  /* ---------- Código de barras ---------- */
+  let stream = null, scanMode = 'list';
+  function stopScan() { stream?.getTracks().forEach(t => t.stop()); stream = null; closeModal('modal-scan'); }
+  async function startScan(mode) {
+    scanMode = mode;
+    $('scan-code').value = '';
+    $('scan-choices').innerHTML = '';
+    openModal('modal-scan');
+    const video = $('scan-video');
+    video.classList.add('hidden');
+    if (!('BarcodeDetector' in window) || !navigator.mediaDevices) return $('scan-msg').textContent = 'Este equipo no puede leer códigos con la cámara. Escriba los números.';
+    try {
+      const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'code_128'] });
+      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      if ($('modal-scan').classList.contains('hidden')) return s.getTracks().forEach(t => t.stop());
+      stream = s; video.srcObject = s; video.classList.remove('hidden'); await video.play();
+      $('scan-msg').textContent = 'Apunte al código de barras de la caja.';
+      let last = '';
+      while (stream === s) {
+        const code = (await detector.detect(video).catch(() => []))[0]?.rawValue?.replace(/\D/g, '');
+        // dos lecturas iguales seguidas para evitar errores
+        if (code && code.length >= 8 && code === last && stream === s) return found(code);
+        last = code || last;
+        await new Promise(r => setTimeout(r, 200));
+      }
+    } catch { $('scan-msg').textContent = 'No se pudo usar la cámara. Revise el permiso o escriba los números.'; }
+  }
+  function found(code) {
+    code = code.replace(/\D/g, '').slice(0, 14);
+    if (code.length < 8) return toast('El código debe tener al menos 8 números.');
+    stream?.getTracks().forEach(t => t.stop()); stream = null; $('scan-video').classList.add('hidden');
+    navigator.vibrate?.(100);
+    const same = data.meds.filter(m => m.barcode === code);
+    if (scanMode === 'form') { closeModal('modal-scan'); return fill(code, same[0]); }
+    if (!same.length) { closeModal('modal-scan'); openForm('meds'); return fill(code); }
+    $('scan-msg').textContent = 'Este código ya está registrado. ¿Qué quiere hacer?';
+    $('scan-choices').innerHTML = same.map(m => `<button type="button" data-scan-restock="${m.id}" class="cm-btn cm-btn-primary w-full">Entró una caja: ${esc(m.name)} ${esc(m.dose)} de ${esc(nameOf(m.personId))}</button>`).join('') +
+      `<button type="button" data-scan-new="${code}" class="cm-btn cm-btn-soft w-full">Registrarlo para otra persona</button>`;
+  }
+  /* Completa el formulario con lo que la familia ya registró para ese código (sin tocar persona ni horarios). */
+  function fill(code, known) {
+    $('med-barcode').value = code;
+    if (!known) return toast('Código nuevo: complete los datos y quedará guardado.');
+    Object.entries({ name: 'name', dose: 'dose', box: 'boxUnits', generic: 'generic' }).forEach(([el, k]) => { if (known[k]) $('med-' + el).value = known[k]; });
+    if (!$('med-edit-id').value && known.boxUnits) $('med-stock').value = known.boxUnits;
+    toast('Datos completados. Verifique nombre y dosis con la caja.');
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden && stream) stopScan(); });
+
   /* ---------- Formularios ---------- */
   function addTime(v = '') {
     const row = document.createElement('div');
@@ -408,7 +491,7 @@
     $('med-times').appendChild(row);
   }
   const FORMS = {
-    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes' } },
+    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes', barcode: 'barcode', box: 'boxUnits', per: 'perTake', generic: 'generic', purpose: 'purpose', watch: 'watch' } },
     apts: { modal: 'modal-apt', form: 'form-apt', k: 'apt', title: ['Agendar cita médica', 'Editar cita'], fields: { person: 'personId', specialty: 'specialty', doctor: 'doctor', date: 'date', time: 'time', location: 'location', prep: 'prep' } },
     exams: { modal: 'modal-exam', form: 'form-exam', k: 'exam', title: ['Registrar examen', 'Editar examen'], fields: { person: 'personId', title: 'title', date: 'date', status: 'status', notes: 'notes' } }
   };
@@ -419,7 +502,7 @@
     $(`modal-${f.k}-title`).textContent = f.title[rec ? 1 : 0];
     if (rec) Object.entries(f.fields).forEach(([el, key]) => $(`${f.k}-${el}`).value = rec[key]);
     else { if (prefs.person !== 'all') $(f.k + '-person').value = prefs.person; if (col !== 'meds') $(f.k + '-date').value = iso(); }
-    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
+    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-per').value = rec ? rec.perTake : 1; $('med-box').value = rec?.boxUnits || ''; $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
     openModal(f.modal);
   }
   Object.entries(FORMS).forEach(([col, f]) => $(f.form).addEventListener('submit', e => {
@@ -433,7 +516,9 @@
       const stock = num($('med-stock').value);
       if (!old || stock !== stockOf(old)) Object.assign(rec, { stock, stockAt: Date.now() });
     }
-    put(col, rec); closeModal(f.modal); renderAll(); toast('Guardado');
+    const delta = col === 'meds' ? num($('med-stock').value) - (old ? stockOf(old) : 0) : 0;
+    const saved = put(col, rec); closeModal(f.modal);
+    if (col === 'meds') addEntry(saved.id, delta, old ? 'ajuste' : 'inicial'); renderAll(); toast('Guardado');
   }));
 
   function openMember(id) {
@@ -454,14 +539,15 @@
   $('btn-del-member').addEventListener('click', () => {
     const id = $('member-edit-id').value;
     if (!confirm(`¿Eliminar a ${nameOf(id)} y TODOS sus medicamentos, citas, exámenes y mediciones?`)) return;
-    data.meds.filter(m => m.personId === id).forEach(m => data.takes.filter(t => t.medId === m.id).forEach(t => del('takes', t.id)));
+    data.meds.filter(m => m.personId === id).forEach(m => ['takes', 'entries'].forEach(c => data[c].filter(t => t.medId === m.id).forEach(t => del(c, t.id))));
     ['meds', 'apts', 'exams', 'vitals'].forEach(c => data[c].filter(x => x.personId === id).forEach(x => del(c, x.id)));
     del('members', id); closeModal('modal-member'); renderAll();
   });
 
-  function restock(id, total) {
+  function restock(id, total, kind = 'ajuste') {
     const m = data.meds.find(x => x.id === id);
     if (!m) return;
+    addEntry(id, total - stockOf(m), kind);
     put('meds', { ...m, stock: total, stockAt: Date.now() });
     closeModal('modal-restock'); renderAll(); toast(`Quedan ${total} unidades`);
   }
@@ -501,7 +587,21 @@
     else if (d.tab || d.jumpTab) { prefs.tab = d.tab || d.jumpTab; savePrefs(); renderTabs(); }
     else if (b.id === 'btn-add-member') openMember();
     else if (d.editMember) openMember(d.editMember);
-    else if (d.closeModal) closeModal(d.closeModal);
+    else if (d.closeModal) d.closeModal === 'modal-scan' ? stopScan() : closeModal(d.closeModal);
+    else if (b.id === 'btn-scan') startScan('list');
+    else if (b.id === 'btn-scan-form') startScan('form');
+    else if (b.id === 'btn-scan-ok') found($('scan-code').value);
+    else if (d.scanRestock) {
+      const m = data.meds.find(x => x.id === d.scanRestock);
+      stopScan(); openRestock(m.id);
+      if (!m.boxUnits) toast('Escriba el nuevo total; para sumar cajas, anote cuántas unidades trae en “Editar”.');
+    } else if (d.scanNew) {
+      const known = data.meds.find(m => m.barcode === d.scanNew);
+      stopScan(); openForm('meds'); fill(d.scanNew, known);
+    } else if (b.id === 'btn-add-box') {
+      const m = data.meds.find(x => x.id === $('restock-med-id').value);
+      if (m) restock(m.id, stockOf(m) + m.boxUnits, 'compra');
+    }
     else if (b.id === 'btn-add-med') openForm('meds');
     else if (b.id === 'btn-add-apt') openForm('apts');
     else if (b.id === 'btn-add-exam') openForm('exams');
@@ -513,26 +613,24 @@
     else if (d.del) {
       const [col, id] = d.del.split(':');
       if (!confirm('¿Eliminar este registro? No se puede deshacer.')) return;
-      if (col === 'meds') data.takes.filter(t => t.medId === id).forEach(t => del('takes', t.id));
+      if (col === 'meds') ['takes', 'entries'].forEach(c => data[c].filter(t => t.medId === id).forEach(t => del(c, t.id)));
       del(col, id); renderAll(); toast('Eliminado');
     } else if (d.take) {
       const [medId, slot] = d.take.split('|'), m = data.meds.find(x => x.id === medId);
       if (!m) return;
-      put('takes', { id: takeId(medId, slot), medId, date: iso(), slot, at: h12(hm()), ts: Date.now(), counted: stockOf(m) > 0 });
+      const used = Math.min(m.perTake, stockOf(m));
+      put('takes', { id: takeId(medId, slot), medId, date: iso(), slot, at: h12(hm()), ts: Date.now(), counted: used > 0, qty: used });
       renderAll(); toast(`Registrado: ${m.name}`);
     } else if (d.undo) {
       const t = data.takes.find(x => x.id === d.undo), m = t && data.meds.find(x => x.id === t.medId);
       if (!m) return;
-      if (t.counted && t.ts <= m.stockAt) put('meds', { ...m, stock: m.stock + 1 });
+      if (t.counted && t.ts <= m.stockAt) put('meds', { ...m, stock: m.stock + t.qty });
       del('takes', t.id); renderAll(); toast('Toma deshecha');
     } else if (d.restock) {
-      const m = data.meds.find(x => x.id === d.restock);
-      $('restock-med-id').value = m.id; $('restock-amount').value = stockOf(m);
-      $('restock-med-name').textContent = `${m.name} (${nameOf(m.personId)}) · Quedan ${stockOf(m)}`;
-      openModal('modal-restock');
+      openRestock(d.restock);
     } else if (d.quickRestock) {
       const m = data.meds.find(x => x.id === $('restock-med-id').value);
-      if (m) restock(m.id, stockOf(m) + Number(d.quickRestock));
+      if (m) restock(m.id, stockOf(m) + Number(d.quickRestock), 'compra');
     } else if (d.toggle) { open.has(d.toggle) ? open.delete(d.toggle) : open.add(d.toggle); renderApts(); }
     else if (d.cycle) { const x = data.exams.find(v => v.id === d.cycle); put('exams', { ...x, status: STATUS[(STATUS.indexOf(x.status) + 1) % 3] }); renderExams(); }
     else if (d.gcalApt) gcal(aptEvent(data.apts.find(a => a.id === d.gcalApt)));
