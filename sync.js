@@ -12,9 +12,12 @@ window.CMF_createSync = async (config, app) => {
   const sync = {
     ready: false,
     apply({ col, id, rec }) {
-      (rec ? F.setDoc(ref(col, id), rec) : F.deleteDoc(ref(col, id)))
-        .catch(() => app.status('⚠️ Un cambio no se pudo subir. Revise los permisos.', user));
+      const done = rec ? F.setDoc(ref(col, id), rec) : F.deleteDoc(ref(col, id));
+      done.catch(() => app.status('⚠️ Un cambio no se pudo subir. Revise los permisos.', user));
+      return done;
     },
+    // Trozos de archivos: se piden solo al abrirlos.
+    chunk: async id => (await F.getDoc(ref('chunks', id))).data()?.data,
     signIn: () => Au.signInWithPopup(auth, new Au.GoogleAuthProvider()).catch(() => app.status('No se pudo iniciar sesión.', null)),
     signOut: () => Au.signOut(auth)
   };
@@ -40,6 +43,7 @@ window.CMF_createSync = async (config, app) => {
     app.queue().forEach(sync.apply);
     app.clearQueue();
     sync.ready = true;
+    app.ready();
     stops = app.cols.map(c => F.onSnapshot(all(c), { includeMetadataChanges: true }, snap => {
       // Solo se aplica lo confirmado por el servidor; sin internet manda la copia de este equipo.
       if (snap.metadata.fromCache) return app.status('Sin conexión: se sincroniza al volver internet', user);

@@ -1,6 +1,8 @@
 (() => {
   const KEY = 'cmf_v4', OLD = 'control_medico_familiar_v3', PREFS = 'cmf_prefs', OUT = 'cmf_outbox', LINK = 'cmf_linked';
-  const COLS = ['members', 'meds', 'apts', 'exams', 'vitals', 'takes'];
+  const COLS = ['members', 'meds', 'apts', 'exams', 'vitals', 'takes', 'files'];
+  const MIMES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+  const CHUNK = 700000, MAX_MB = 5;
   const LABELS = { presion: 'Presión arterial', pulso: 'Pulso (lpm)', glucosa: 'Glucosa (mg/dL)', peso: 'Peso (kg)' };
   const STATUS = ['Pendiente', 'Resultado listo', 'Revisado por el médico'];
   const $ = id => document.getElementById(id);
@@ -35,7 +37,8 @@
     apts: r => ({ id: cid(r.id), personId: cid(r.personId), specialty: str(r.specialty), doctor: str(r.doctor), date: date(r.date), time: time(r.time), location: str(r.location), prep: str(r.prep), questions: str(r.questions), postNotes: str(r.postNotes), checklist: Object.fromEntries(['ayuno', 'orden', 'autorizacion', 'documento'].map(k => [k, !!r.checklist?.[k]])) }),
     exams: r => ({ id: cid(r.id), personId: cid(r.personId), title: str(r.title), date: date(r.date), status: STATUS.includes(r.status) ? r.status : STATUS[0], notes: str(r.notes) }),
     vitals: r => ({ id: cid(r.id), personId: cid(r.personId), type: LABELS[r.type] ? r.type : 'presion', value: str(r.value), date: date(r.date), note: str(r.note) }),
-    takes: r => ({ id: cid(r.id), medId: cid(r.medId), date: date(r.date), slot: time(r.slot), at: str(r.at), ts: num(r.ts), counted: !!r.counted })
+    takes: r => ({ id: cid(r.id), medId: cid(r.medId), date: date(r.date), slot: time(r.slot), at: str(r.at), ts: num(r.ts), counted: !!r.counted }),
+    files: r => ({ id: cid(r.id), col: ['exams', 'apts', 'meds'].includes(r.col) ? r.col : 'exams', parentId: cid(r.parentId), name: str(r.name), mime: MIMES.includes(r.mime) ? r.mime : 'application/pdf', parts: Math.min(20, num(r.parts, 1)), ts: num(r.ts) })
   };
 
   function normalize(raw) {
@@ -88,9 +91,108 @@
     return rec;
   }
   function del(col, id) {
+    const gone = data[col].find(x => x.id === id);
     data[col] = data[col].filter(x => x.id !== id);
     save(); send({ col, id, rec: null });
+    if (col === 'files' && gone) dropContent(gone);
+    else data.files.filter(f => f.col === col && f.parentId === id).forEach(f => del('files', f.id));
   }
+
+  /* ---------- Adjuntos: el contenido va en IndexedDB y, en la nube, en trozos ---------- */
+  const idb = new Promise((ok, no) => {
+    const q = indexedDB.open('cmf_files', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('f');
+    q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error);
+  });
+  const store = async (mode, fn) => {
+    const tx = (await idb).transaction('f', mode), q = fn(tx.objectStore('f'));
+    return new Promise((ok, no) => { tx.oncomplete = () => ok(q.result); tx.onabort = () => no(tx.error); });
+  };
+  const PEND = 'cmf_pending';
+  const getContent = id => store('readonly', s => s.get(id));
+  const slice = (text, n) => Array.from({ length: n }, (_, i) => text.slice(i * CHUNK, (i + 1) * CHUNK));
+
+  async function addFile(col, parentId, name, dataUrl) {
+    const [, mime, b64] = dataUrl.match(/^data:([^;]+);base64,(.*)$/) || [];
+    if (!MIMES.includes(mime)) throw new Error('tipo');
+    const rec = { id: uid('f'), col, parentId, name, mime, parts: Math.ceil(b64.length / CHUNK), ts: Date.now() };
+    await store('readwrite', s => s.put(b64, rec.id));
+    if (window.CMF_CONFIG) write(PEND, [...read(PEND, []), rec.id]);
+    put('files', rec); flushFiles();
+  }
+  function flushFiles() {
+    if (!cloud?.ready) return;
+    read(PEND, []).forEach(async id => {
+      const f = data.files.find(x => x.id === id), b64 = await getContent(id);
+      const done = () => write(PEND, read(PEND, []).filter(x => x !== id));
+      if (!f || !b64) return done();
+      try { // se marca como subido solo cuando el servidor confirma todos los trozos
+        await Promise.all(slice(b64, f.parts).map((d, i) => cloud.apply({ col: 'chunks', id: `${id}_${i}`, rec: { data: d } })));
+        done();
+      } catch {}
+    });
+  }
+  function dropContent(f) {
+    store('readwrite', s => s.delete(f.id)).catch(() => {});
+    for (let i = 0; i < f.parts; i++) send({ col: 'chunks', id: `${f.id}_${i}`, rec: null });
+  }
+  async function loadContent(f) {
+    let b64 = await getContent(f.id);
+    if (!b64 && cloud?.ready) {
+      const parts = await Promise.all([...Array(f.parts)].map((_, i) => cloud.chunk(`${f.id}_${i}`)));
+      if (parts.every(Boolean)) { b64 = parts.join(''); await store('readwrite', s => s.put(b64, f.id)); }
+    }
+    return b64;
+  }
+
+  const readURL = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob); });
+  async function shrink(file) {
+    const img = await createImageBitmap(file);
+    for (let side = 1800, q = 0.8; ; side *= 0.85, q = Math.max(0.6, q - 0.05)) {
+      const k = Math.min(1, side / Math.max(img.width, img.height));
+      const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      const url = c.toDataURL('image/jpeg', q);
+      if (url.length < 900000 || side < 900) return url;
+    }
+  }
+
+  let target = null, viewUrl = null;
+  async function onPick(input) {
+    const list = [...input.files];
+    for (const file of list) {
+      try {
+        const pdf = file.type === 'application/pdf';
+        if (!pdf && !file.type.startsWith('image/')) { toast('Solo se admiten fotos o PDF.'); continue; }
+        if (pdf && file.size > MAX_MB * 1048576) { toast(`El PDF supera ${MAX_MB} MB. Tome foto de las páginas.`); continue; }
+        await addFile(...target, file.name || 'foto.jpg', pdf ? await readURL(file) : await shrink(file));
+        toast('Archivo adjuntado');
+      } catch { toast('No se pudo adjuntar ese archivo.'); }
+    }
+    input.value = ''; renderAll();
+  }
+
+  async function viewFile(id) {
+    const f = data.files.find(x => x.id === id);
+    if (!f) return;
+    let b64;
+    try { b64 = await loadContent(f); } catch {}
+    if (!b64) return toast('Todavía no está disponible. Revise la conexión y la sesión en ambos equipos.');
+    URL.revokeObjectURL(viewUrl);
+    viewUrl = URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type: f.mime }));
+    $('file-title').textContent = f.name;
+    $('file-image').classList.toggle('hidden', f.mime === 'application/pdf');
+    if (f.mime !== 'application/pdf') $('file-image').src = viewUrl; else $('file-image').removeAttribute('src');
+    Object.assign($('file-link'), { href: viewUrl, download: f.name });
+    openModal('modal-file');
+  }
+
+  const attachments = (col, id) => {
+    const list = data.files.filter(f => f.col === col && f.parentId === id).sort((a, b) => a.ts - b.ts);
+    return `<div class="space-y-2 pt-2 border-t" style="border-color:var(--cm-border)">
+      ${list.map(f => `<div class="flex items-center gap-2"><button type="button" data-view-file="${f.id}" class="cm-btn cm-btn-soft cm-btn-sm flex-1 min-w-0" style="justify-content:flex-start">${f.mime === 'application/pdf' ? '📄' : '🖼️'} <span class="truncate">${esc(f.name)}</span></button><button type="button" data-del="files:${f.id}" class="cm-btn cm-btn-danger cm-btn-sm" aria-label="Eliminar archivo">×</button></div>`).join('')}
+      <div class="flex flex-wrap gap-2">${btn('photo', `${col}:${id}`, '📷 Tomar foto')}${btn('attach', `${col}:${id}`, '📎 Subir foto o PDF')}</div></div>`;
+  };
 
   /* ---------- Ayudas ---------- */
   const member = id => data.members.find(m => m.id === id);
@@ -198,6 +300,7 @@
       <div class="flex flex-wrap gap-2 pt-2">${btn('restock', m.id, '+ Reponer')}${btn('edit', 'meds:' + m.id, 'Editar')}${del_('meds', m.id)}</div>
       <details class="text-sm"><summary class="underline py-2">Poner recordatorio diario en el calendario</summary>
         <div class="flex flex-wrap gap-2 pt-1">${m.times.map(t => btn('gcal-med', `${m.id}|${t}`, `Google ${h12(t)}`)).join('')}${btn('ics-med', m.id, 'Archivo .ics')}</div></details>
+      ${attachments('meds', m.id)}
     </article>`).join('') || note('No hay medicamentos registrados.');
 
     const ids = new Set(visible(data.meds).map(m => m.id));
@@ -220,6 +323,7 @@
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">${[['ayuno', 'Ayuno'], ['orden', 'Orden médica'], ['autorizacion', 'Autorización'], ['documento', 'Cédula']].map(([k, l]) => `<label class="flex items-center gap-2 p-2.5 rounded-xl border"><input type="checkbox" data-check="${a.id}:${k}" ${a.checklist[k] ? 'checked' : ''} class="w-5 h-5"> ${l}</label>`).join('')}</div>
         ${[['questions', 'Preguntas para el doctor'], ['postNotes', 'Notas después de la consulta']].map(([k, l]) => `<label class="block text-sm font-semibold">${l}<textarea rows="3" data-field="${a.id}:${k}" class="cm-input mt-1">${esc(a[k])}</textarea></label>`).join('')}
       </div>` : ''}
+      ${attachments('apts', a.id)}
     </article>`).join('') || note('No hay citas agendadas.');
   }
 
@@ -229,6 +333,7 @@
       <div class="flex flex-wrap items-center gap-2">${chip(nameOf(e.personId))}<span class="text-sm">${human(e.date)}</span><span class="text-xs font-semibold px-2.5 py-1 rounded-full" style="background:var(--cm-${color(e.status)}-soft);color:var(--cm-${color(e.status)})">${e.status}</span></div>
       <h3 class="font-serif-editorial text-xl font-semibold">${esc(e.title)}</h3>${e.notes ? `<p class="text-sm">${esc(e.notes)}</p>` : ''}
       <div class="flex flex-wrap gap-2">${btn('cycle', e.id, 'Cambiar estado')}${btn('edit', 'exams:' + e.id, 'Editar')}${del_('exams', e.id)}</div>
+      ${attachments('exams', e.id)}
     </article>`).join('') || note('No hay exámenes registrados.');
   }
 
@@ -374,6 +479,19 @@
   });
   $('vital-chart-type').addEventListener('change', renderVitals);
 
+  async function downloadBackup() {
+    const blobs = {};
+    let missing = 0;
+    for (const f of data.files) {
+      let b64; try { b64 = await loadContent(f); } catch {}
+      if (b64) blobs[f.id] = b64; else missing++;
+    }
+    downloadFile(`respaldo-medico-familiar-${iso()}.json`, JSON.stringify({ version: 4, ...data, blobs }), 'application/json');
+    toast(missing ? `Respaldo descargado, pero faltan ${missing} archivos adjuntos.` : 'Respaldo descargado');
+  }
+  $('input-photo').addEventListener('change', e => onPick(e.target));
+  $('input-file').addEventListener('change', e => onPick(e.target));
+
   /* ---------- Clics ---------- */
   document.addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -389,6 +507,8 @@
     else if (b.id === 'btn-add-exam') openForm('exams');
     else if (b.id === 'btn-add-time') addTime();
     else if ('removeTime' in d) b.parentElement.remove();
+    else if (d.viewFile) viewFile(d.viewFile);
+    else if (d.photo || d.attach) { target = (d.photo || d.attach).split(':'); $(d.photo ? 'input-photo' : 'input-file').click(); }
     else if (d.edit) openForm(...d.edit.split(':'));
     else if (d.del) {
       const [col, id] = d.del.split(':');
@@ -426,7 +546,7 @@
     else if (b.id === 'btn-copy-summary') navigator.clipboard.writeText($('print-summary-area').textContent).then(() => toast('Resumen copiado'), () => toast('No se pudo copiar'));
     else if (b.id === 'btn-whatsapp-summary') window.open('https://wa.me/?text=' + encodeURIComponent($('print-summary-area').textContent), '_blank', 'noopener');
     else if (b.id === 'btn-print-summary') window.print();
-    else if (b.id === 'btn-download-backup') { downloadFile(`respaldo-medico-familiar-${iso()}.json`, JSON.stringify({ version: 4, ...data }, null, 2), 'application/json'); toast('Respaldo descargado'); }
+    else if (b.id === 'btn-download-backup') { downloadBackup(); }
     else if (b.id === 'btn-import-backup') { $('input-import-backup').value = ''; $('input-import-backup').click(); }
     else if (b.id === 'btn-login') cloud?.signIn();
     else if (b.id === 'btn-logout') cloud?.signOut();
@@ -448,12 +568,18 @@
       if (!Array.isArray(raw.members) || !Array.isArray(raw.version === 4 ? raw.meds : raw.medications)) return toast('El archivo no es un respaldo válido');
       const next = normalize(raw);
       if (!confirm('Importar REEMPLAZA los datos actuales' + (window.CMF_CONFIG ? ' para toda la familia' : '') + '. ¿Continuar?')) return;
+      for (const f of next.files) {
+        const b64 = raw.blobs?.[f.id];
+        if (!b64) continue;
+        await store('readwrite', s => s.put(String(b64), f.id));
+        if (window.CMF_CONFIG) write(PEND, [...new Set([...read(PEND, []), f.id])]);
+      }
       COLS.forEach(c => {
         const keep = new Set(next[c].map(x => x.id));
         data[c].filter(x => !keep.has(x.id)).forEach(x => del(c, x.id));
         next[c].forEach(x => put(c, x));
       });
-      renderAll(); toast('Respaldo restaurado');
+      renderAll(); flushFiles(); toast('Respaldo restaurado');
     } catch { toast('No se pudo leer el archivo'); }
   });
 
@@ -473,8 +599,9 @@
       linked: () => !!localStorage.getItem(LINK),
       setLinked() { write(LINK, 1); },
       backup() { write(KEY + '_antes_de_sincronizar', { version: 4, ...data }); },
+      ready: () => setTimeout(flushFiles),
       remote(col, list) { data[col] = list.map(SHAPE[col]); save(); renderAll(); }
-    }).then(c => cloud = c).catch(() => { $('sync-chip').textContent = 'Sin conexión con la nube: los cambios se guardan en este equipo.'; });
+    }).then(c => { cloud = c; flushFiles(); }).catch(() => { $('sync-chip').textContent = 'Sin conexión con la nube: los cambios se guardan en este equipo.'; });
   }
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
   setInterval(() => { renderToday(); $('header-date').textContent = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); }, 60000);
