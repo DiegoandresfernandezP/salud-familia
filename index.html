@@ -317,6 +317,8 @@
             <label for="med-dose" class="text-sm font-semibold block mb-1">Dosis *</label>
             <input id="med-dose" type="text" required class="cm-input" placeholder="Ej. 50 mg" />
           </div>
+        <button type="button" id="btn-invima" class="cm-btn cm-btn-soft w-full">🔎 Buscar en INVIMA por nombre</button>
+        <div id="invima-results" class="space-y-2"></div>
         </div>
         <div>
           <label for="med-barcode" class="text-sm font-semibold block mb-1">Código de barras</label>
@@ -348,6 +350,8 @@
         <div><label for="med-generic" class="text-sm font-semibold block mb-1">Principio activo</label><input id="med-generic" class="cm-input" placeholder="Ej. Losartán"/></div>
         <div><label for="med-purpose" class="text-sm font-semibold block mb-1">Para qué lo toma</label><input id="med-purpose" class="cm-input" placeholder="Ej. Presión alta"/></div>
         <div><label for="med-watch" class="text-sm font-semibold block mb-1">Qué vigilar (según el médico o farmacéutico)</label><input id="med-watch" class="cm-input" /></div>
+        <div><label for="med-class" class="text-sm font-semibold block mb-1">Tipo de medicamento</label><input id="med-class" class="cm-input"/></div>
+        <div><label for="med-invima" class="text-sm font-semibold block mb-1">Registro INVIMA</label><input id="med-invima" class="cm-input"/></div>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" data-close-modal="modal-med" class="cm-btn cm-btn-soft">Cancelar</button>
           <button type="submit" class="cm-btn cm-btn-primary">Guardar</button>

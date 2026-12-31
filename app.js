@@ -33,7 +33,7 @@
 
   const SHAPE = {
     members: r => ({ id: cid(r.id), name: str(r.name), role: str(r.role), bloodType: str(r.bloodType), eps: str(r.eps), allergies: str(r.allergies), conditions: str(r.conditions), emergencyContact: str(r.emergencyContact) }),
-    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7), perTake: num(r.perTake, 1) || 1, barcode: str(r.barcode).replace(/\D/g, '').slice(0, 14), boxUnits: num(r.boxUnits), generic: str(r.generic), purpose: str(r.purpose), watch: str(r.watch) }),
+    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7), perTake: num(r.perTake, 1) || 1, barcode: str(r.barcode).replace(/\D/g, '').slice(0, 14), boxUnits: num(r.boxUnits), generic: str(r.generic), purpose: str(r.purpose), watch: str(r.watch), invima: str(r.invima), drugClass: str(r.drugClass) }),
     entries: r => ({ id: cid(r.id), medId: cid(r.medId), qty: Number(r.qty) || 0, kind: ['inicial', 'compra', 'ajuste'].includes(r.kind) ? r.kind : 'ajuste', date: date(r.date), ts: num(r.ts) }),
     apts: r => ({ id: cid(r.id), personId: cid(r.personId), specialty: str(r.specialty), doctor: str(r.doctor), date: date(r.date), time: time(r.time), location: str(r.location), prep: str(r.prep), questions: str(r.questions), postNotes: str(r.postNotes), checklist: Object.fromEntries(['ayuno', 'orden', 'autorizacion', 'documento'].map(k => [k, !!r.checklist?.[k]])) }),
     exams: r => ({ id: cid(r.id), personId: cid(r.personId), title: str(r.title), date: date(r.date), status: STATUS.includes(r.status) ? r.status : STATUS[0], notes: str(r.notes) }),
@@ -304,9 +304,12 @@
       <details class="text-sm"><summary class="underline py-2">ℹ️ Información del medicamento</summary>
         <div class="space-y-2">
           ${m.generic ? `<p><strong>Principio activo:</strong> ${esc(m.generic)}</p>` : ''}
+          ${m.drugClass ? `<p><strong>Tipo de medicamento:</strong> ${esc(m.drugClass)}</p>` : ''}
+          ${m.invima ? `<p><strong>Registro:</strong> ${esc(m.invima)}</p>` : ''}
           <p><strong>Para qué lo toma:</strong> ${esc(m.purpose || 'Sin registrar')}</p>
           <p><strong>Qué vigilar:</strong> ${esc(m.watch || 'Sin registrar. Pregunte al médico o farmacéutico.')}</p>
           <a class="cm-btn cm-btn-soft cm-btn-sm" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent('site:medlineplus.gov/spanish ' + (m.generic || m.name))}">Qué es y efectos secundarios (MedlinePlus)</a>
+          <a class="cm-btn cm-btn-soft cm-btn-sm" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent('site:vademecum.es/colombia ' + m.name)}">Ficha en Vademécum Colombia</a>
           <p style="color:var(--cm-muted)">No suspenda ni cambie la dosis sin hablar con el médico.</p>
         </div></details>
       <div class="flex flex-wrap gap-2 pt-2">${btn('restock', m.id, '+ Reponer')}${btn('edit', 'meds:' + m.id, 'Editar')}${del_('meds', m.id)}</div>
@@ -476,12 +479,43 @@
   /* Completa el formulario con lo que la familia ya registró para ese código (sin tocar persona ni horarios). */
   function fill(code, known) {
     $('med-barcode').value = code;
-    if (!known) return toast('Código nuevo: complete los datos y quedará guardado.');
-    Object.entries({ name: 'name', dose: 'dose', box: 'boxUnits', generic: 'generic' }).forEach(([el, k]) => { if (known[k]) $('med-' + el).value = known[k]; });
+    if (!known) return toast('Código nuevo: escriba el nombre y toque “Buscar en INVIMA”.');
+    Object.entries({ name: 'name', dose: 'dose', box: 'boxUnits', generic: 'generic', invima: 'invima', class: 'drugClass', purpose: 'purpose', watch: 'watch' }).forEach(([el, k]) => { if (known[k]) $('med-' + el).value = known[k]; });
     if (!$('med-edit-id').value && known.boxUnits) $('med-stock').value = known.boxUnits;
     toast('Datos completados. Verifique nombre y dosis con la caja.');
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden && stream) stopScan(); });
+
+  /* ---------- Búsqueda en los datos abiertos del INVIMA (medicamentos con registro vigente) ---------- */
+  const INVIMA = 'https://www.datos.gov.co/resource/i7cb-raxc.json';
+  let found_invima = [];
+  async function searchInvima() {
+    const name = $('med-name').value.trim(), box = $('invima-results');
+    if (name.length < 3) return toast('Escriba al menos 3 letras del nombre.');
+    box.innerHTML = note('Buscando…');
+    try {
+      const res = await fetch(`${INVIMA}?${new URLSearchParams({ $q: name, $limit: 300 })}`);
+      if (!res.ok) throw new Error(res.status);
+      const groups = new Map();
+      for (const r of await res.json()) {
+        const key = `${r.expediente}|${r.registrosanitario}`;
+        const g = groups.get(key) || { name: r.producto || '', invima: r.registrosanitario || '', form: r.formafarmaceutica || '', cls: r.descripcionatc || '', maker: r.titular || '', parts: new Set() };
+        if (r.principioactivo) g.parts.add([r.principioactivo, r.cantidad, r.unidadmedida].filter(Boolean).join(' '));
+        groups.set(key, g);
+      }
+      found_invima = [...groups.values()].slice(0, 12);
+      if ($('med-name').value.trim() !== name) return;
+      box.innerHTML = found_invima.map((g, i) => `<button type="button" data-pick="${i}" class="w-full text-left p-3 rounded-xl border text-sm" style="border-color:var(--cm-border)"><strong>${esc(g.name)}</strong><br>${esc([...g.parts].join(' + '))}<br><span style="color:var(--cm-muted)">${esc(g.form)} · ${esc(g.maker)} · ${esc(g.invima)}</span></button>`).join('')
+        || note('No apareció. Revise la ortografía o busque por el principio activo.');
+    } catch { box.innerHTML = note('No se pudo consultar el INVIMA. Revise internet o escriba los datos a mano.'); }
+  }
+  function pickInvima(i) {
+    const g = found_invima[i];
+    if (!g) return;
+    const values = { name: g.name, generic: [...g.parts].join(' + '), invima: g.invima, class: [g.cls, g.form].filter(Boolean).join(' · ') };
+    Object.entries(values).forEach(([el, v]) => $('med-' + el).value = v);
+    $('invima-results').innerHTML = note('Datos completados. Compare con la caja y escriba la dosis que le formularon.');
+  }
 
   /* ---------- Formularios ---------- */
   function addTime(v = '') {
@@ -491,7 +525,7 @@
     $('med-times').appendChild(row);
   }
   const FORMS = {
-    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes', barcode: 'barcode', box: 'boxUnits', per: 'perTake', generic: 'generic', purpose: 'purpose', watch: 'watch' } },
+    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes', barcode: 'barcode', box: 'boxUnits', per: 'perTake', generic: 'generic', purpose: 'purpose', watch: 'watch', invima: 'invima', class: 'drugClass' } },
     apts: { modal: 'modal-apt', form: 'form-apt', k: 'apt', title: ['Agendar cita médica', 'Editar cita'], fields: { person: 'personId', specialty: 'specialty', doctor: 'doctor', date: 'date', time: 'time', location: 'location', prep: 'prep' } },
     exams: { modal: 'modal-exam', form: 'form-exam', k: 'exam', title: ['Registrar examen', 'Editar examen'], fields: { person: 'personId', title: 'title', date: 'date', status: 'status', notes: 'notes' } }
   };
@@ -502,7 +536,7 @@
     $(`modal-${f.k}-title`).textContent = f.title[rec ? 1 : 0];
     if (rec) Object.entries(f.fields).forEach(([el, key]) => $(`${f.k}-${el}`).value = rec[key]);
     else { if (prefs.person !== 'all') $(f.k + '-person').value = prefs.person; if (col !== 'meds') $(f.k + '-date').value = iso(); }
-    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-per').value = rec ? rec.perTake : 1; $('med-box').value = rec?.boxUnits || ''; $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
+    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-per').value = rec ? rec.perTake : 1; $('med-box').value = rec?.boxUnits || ''; $('invima-results').innerHTML = ''; $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
     openModal(f.modal);
   }
   Object.entries(FORMS).forEach(([col, f]) => $(f.form).addEventListener('submit', e => {
@@ -588,6 +622,8 @@
     else if (b.id === 'btn-add-member') openMember();
     else if (d.editMember) openMember(d.editMember);
     else if (d.closeModal) d.closeModal === 'modal-scan' ? stopScan() : closeModal(d.closeModal);
+    else if (b.id === 'btn-invima') searchInvima();
+    else if (d.pick) pickInvima(+d.pick);
     else if (b.id === 'btn-scan') startScan('list');
     else if (b.id === 'btn-scan-form') startScan('form');
     else if (b.id === 'btn-scan-ok') found($('scan-code').value);
