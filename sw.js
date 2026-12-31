@@ -1,4 +1,4 @@
-const CACHE = 'cmf-4';
+const CACHE = 'cmf-5';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'sync.js', 'config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('cmf-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));

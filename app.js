@@ -6,6 +6,18 @@
   const LABELS = { presion: 'Presión arterial', pulso: 'Pulso (lpm)', glucosa: 'Glucosa (mg/dL)', peso: 'Peso (kg)' };
   const STATUS = ['Pendiente', 'Resultado listo', 'Revisado por el médico'];
   const $ = id => document.getElementById(id);
+  /* unidad, nombre del envase, aviso de poco inventario sugerido */
+  const FORMS_MED = {
+    tableta: { label: 'Tabletas o cápsulas', unit: 'tabletas', pack: 'caja', low: 7 },
+    liquido: { label: 'Líquido o jarabe', unit: 'ml', pack: 'frasco', low: 20 },
+    gotas: { label: 'Gotas', unit: 'gotas', pack: 'frasco', low: 40 },
+    inhalador: { label: 'Inhalador', unit: 'puffs', pack: 'inhalador', low: 20 },
+    inyeccion: { label: 'Inyección', unit: 'unidades', pack: 'envase', low: 20 },
+    crema: { label: 'Crema, gel o ungüento', unit: '', pack: 'tubo', low: 0 }
+  };
+  const form = m => FORMS_MED[m.form] || FORMS_MED.tableta;
+  const guessForm = t => /OFT|OTIC|ÓTIC|GOTAS/i.test(t) ? 'gotas' : /INHAL|AEROSOL|NEBULI/i.test(t) ? 'inhalador' : /INYECT|PARENTERAL/i.test(t) ? 'inyeccion'
+    : /CREMA|UNG[UÜ]ENTO|POMADA|GEL|LOCI[OÓ]N/i.test(t) ? 'crema' : /JARABE|SUSPENSI|SOLUCI[OÓ]N|ELIXIR/i.test(t) ? 'liquido' : 'tableta';
   const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const pad = n => String(n).padStart(2, '0');
   const iso = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -33,7 +45,7 @@
 
   const SHAPE = {
     members: r => ({ id: cid(r.id), name: str(r.name), role: str(r.role), bloodType: str(r.bloodType), eps: str(r.eps), allergies: str(r.allergies), conditions: str(r.conditions), emergencyContact: str(r.emergencyContact) }),
-    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7), perTake: num(r.perTake, 1) || 1, barcode: str(r.barcode).replace(/\D/g, '').slice(0, 14), boxUnits: num(r.boxUnits), generic: str(r.generic), purpose: str(r.purpose), watch: str(r.watch), invima: str(r.invima), drugClass: str(r.drugClass) }),
+    meds: r => ({ id: cid(r.id), personId: cid(r.personId), name: str(r.name), dose: str(r.dose), times: (r.times || []).map(time).filter(Boolean).sort(), notes: str(r.notes), stock: num(r.stock), stockAt: num(r.stockAt), lowThreshold: num(r.lowThreshold, 7), perTake: num(r.perTake, 1) || 1, barcode: str(r.barcode).replace(/\D/g, '').slice(0, 14), boxUnits: num(r.boxUnits), generic: str(r.generic), purpose: str(r.purpose), watch: str(r.watch), form: ['tableta', 'liquido', 'gotas', 'inhalador', 'inyeccion', 'crema'].includes(r.form) ? r.form : 'tableta', invima: str(r.invima), drugClass: str(r.drugClass) }),
     entries: r => ({ id: cid(r.id), medId: cid(r.medId), qty: Number(r.qty) || 0, kind: ['inicial', 'compra', 'ajuste'].includes(r.kind) ? r.kind : 'ajuste', date: date(r.date), ts: num(r.ts) }),
     apts: r => ({ id: cid(r.id), personId: cid(r.personId), specialty: str(r.specialty), doctor: str(r.doctor), date: date(r.date), time: time(r.time), location: str(r.location), prep: str(r.prep), questions: str(r.questions), postNotes: str(r.postNotes), checklist: Object.fromEntries(['ayuno', 'orden', 'autorizacion', 'documento'].map(k => [k, !!r.checklist?.[k]])) }),
     exams: r => ({ id: cid(r.id), personId: cid(r.personId), title: str(r.title), date: date(r.date), status: STATUS.includes(r.status) ? r.status : STATUS[0], notes: str(r.notes) }),
@@ -221,8 +233,9 @@
   const closeModal = id => $(id).classList.add('hidden');
 
   function stockBadge(m) {
+    if (!form(m).unit) return '';
     const n = stockOf(m), low = n <= m.lowThreshold;
-    return `<span class="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold" style="background:var(--cm-${low ? 'warn-soft' : 'surface-alt'});color:var(--cm-${low ? 'warn' : 'muted'})">${low ? `Quedan ${n} · Reponer pronto` : `Quedan ${n}`}</span>`;
+    return `<span class="inline-flex px-2.5 py-1 rounded-full text-xs font-semibold" style="background:var(--cm-${low ? 'warn-soft' : 'surface-alt'});color:var(--cm-${low ? 'warn' : 'muted'})">Quedan ${fmt(n)} ${form(m).unit}${low ? ' · Reponer pronto' : ''}</span>`;
   }
 
   /* ---------- Pantallas ---------- */
@@ -265,11 +278,12 @@
         <div class="space-y-1">
           <div class="flex flex-wrap items-center gap-2">${chip(nameOf(m.personId))}<span class="text-sm font-semibold tabular-nums">${h12(slot)}</span>${late ? '<strong class="text-sm" style="color:var(--cm-warn)">Atrasado</strong>' : ''}</div>
           <p class="font-serif-editorial text-xl font-semibold">${esc(m.name)} <span class="text-base font-normal" style="color:var(--cm-muted)">· ${esc(m.dose)}</span></p>
+          ${form(m).unit ? `<p class="text-sm font-semibold">Tomar o aplicar: ${fmt(m.perTake)} ${form(m).unit}</p>` : ''}
           ${m.notes ? `<p class="text-sm" style="color:var(--cm-muted)">${esc(m.notes)}</p>` : ''}
           ${stockBadge(m)}
         </div>
-        ${take ? `<div class="text-center"><p class="font-semibold" style="color:var(--cm-accent)">✓ Tomado · ${esc(take.at)}</p><button type="button" data-undo="${take.id}" class="text-sm underline p-2">Deshacer</button></div>`
-          : `<button type="button" data-take="${m.id}|${slot}" class="cm-btn cm-btn-primary w-full sm:w-auto">Ya lo tomé</button>`}
+        ${take ? `<div class="text-center"><p class="font-semibold" style="color:var(--cm-accent)">✓ Hecho · ${esc(take.at)}</p><button type="button" data-undo="${take.id}" class="text-sm underline p-2">Deshacer</button></div>`
+          : `<button type="button" data-take="${m.id}|${slot}" class="cm-btn cm-btn-primary w-full sm:w-auto">${!m.form || m.form === 'tableta' || m.form === 'liquido' ? 'Ya lo tomé' : 'Ya lo usé'}</button>`}
       </div>`;
     }).join('') || note(data.members.length ? 'No hay medicamentos para hoy.' : 'Empiece con el botón “+ Familiar” o importe un respaldo en Ajustes.');
 
@@ -416,14 +430,15 @@
   }
 
   function inventory(m) {
+    if (!form(m).unit) return '<p class="text-sm">Este tipo no lleva conteo; solo se registra cada aplicación.</p>';
     const list = data.entries.filter(e => e.medId === m.id).sort((a, b) => b.ts - a.ts);
     const bought = list.filter(e => e.kind !== 'ajuste').reduce((s, e) => s + e.qty, 0);
     const used = data.takes.filter(t => t.medId === m.id && t.counted).reduce((s, t) => s + t.qty, 0);
     const left = stockOf(m), daily = m.times.length * m.perTake;
     const names = { inicial: 'Inicial', compra: 'Entrada', ajuste: 'Ajuste' };
     return `<div class="text-sm space-y-1">
-      <p>Entraron <strong>${fmt(bought)}</strong> · Tomadas <strong>${fmt(used)}</strong> · Quedan <strong>${fmt(left)}</strong></p>
-      ${daily ? `<p>Alcanza para unos <strong>${Math.floor(left / daily)} días</strong>.</p>` : ''}
+      <p>Entraron <strong>${fmt(bought)}</strong> · Usado <strong>${fmt(used)}</strong> · Quedan <strong>${fmt(left)}</strong> ${form(m).unit}${m.form === 'gotas' ? ' (aprox.)' : ''}</p>
+      ${daily ? `<p>Alcanza para unos <strong>${Math.floor(left / daily + 1e-9)} días</strong>.</p>` : ''}
       ${list.length ? `<details><summary class="underline py-1">Ver entradas y ajustes</summary>${list.slice(0, 15).map(e => `<p>${human(e.date)} · ${names[e.kind]}: ${e.qty > 0 ? '+' : ''}${fmt(e.qty)}</p>`).join('')}</details>` : ''}
     </div>`;
   }
@@ -431,8 +446,8 @@
   function openRestock(id) {
     const m = data.meds.find(x => x.id === id);
     $('restock-med-id').value = m.id; $('restock-amount').value = stockOf(m);
-    $('restock-med-name').textContent = `${m.name} (${nameOf(m.personId)}) · Quedan ${fmt(stockOf(m))}`;
-    $('btn-add-box').textContent = `Sumar una caja (+${m.boxUnits})`;
+    $('restock-med-name').textContent = `${m.name} (${nameOf(m.personId)}) · Quedan ${fmt(stockOf(m))} ${form(m).unit}`;
+    $('btn-add-box').textContent = `Sumar un ${form(m).pack === 'caja' ? 'paquete (caja)' : form(m).pack} (+${fmt(m.boxUnits)} ${form(m).unit})`;
     $('btn-add-box').classList.toggle('hidden', !m.boxUnits);
     openModal('modal-restock');
   }
@@ -480,8 +495,9 @@
   function fill(code, known) {
     $('med-barcode').value = code;
     if (!known) return toast('Código nuevo: escriba el nombre y toque “Buscar en INVIMA”.');
-    Object.entries({ name: 'name', dose: 'dose', box: 'boxUnits', generic: 'generic', invima: 'invima', class: 'drugClass', purpose: 'purpose', watch: 'watch' }).forEach(([el, k]) => { if (known[k]) $('med-' + el).value = known[k]; });
+    Object.entries({ name: 'name', dose: 'dose', box: 'boxUnits', form: 'form', per: 'perTake', generic: 'generic', invima: 'invima', class: 'drugClass', purpose: 'purpose', watch: 'watch' }).forEach(([el, k]) => { if (known[k]) $('med-' + el).value = known[k]; });
     if (!$('med-edit-id').value && known.boxUnits) $('med-stock').value = known.boxUnits;
+    formLabels();
     toast('Datos completados. Verifique nombre y dosis con la caja.');
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden && stream) stopScan(); });
@@ -514,8 +530,24 @@
     if (!g) return;
     const values = { name: g.name, generic: [...g.parts].join(' + '), invima: g.invima, class: [g.cls, g.form].filter(Boolean).join(' · ') };
     Object.entries(values).forEach(([el, v]) => $('med-' + el).value = v);
+    $('med-form').value = guessForm(g.form); formLabels(!$('med-edit-id').value);
     $('invima-results').innerHTML = note('Datos completados. Compare con la caja y escriba la dosis que le formularon.');
   }
+
+  /* Ajusta los textos (y los valores sugeridos en uno nuevo) según la presentación. */
+  function formLabels(suggest) {
+    const f = FORMS_MED[$('med-form').value];
+    const set = (id, text) => document.querySelector(`label[for="${id}"]`).textContent = text;
+    $('med-counting').classList.toggle('hidden', !f.unit);
+    if (!f.unit) return;
+    set('med-box', `${f.unit[0].toUpperCase() + f.unit.slice(1)} por ${f.pack}`);
+    set('med-per', `${f.unit[0].toUpperCase() + f.unit.slice(1)} por toma`);
+    set('med-stock', `Tengo ahora (${f.unit})`);
+    set('med-threshold', `Avisar si quedan (${f.unit})`);
+    $('med-hint').textContent = { gotas: '1 ml son unas 20 gotas, pero varía según el frasco: el conteo es aproximado.', inhalador: 'El número de puffs o dosis viene impreso en el inhalador.', inyeccion: 'Cuente en la misma unidad de la fórmula (por ejemplo, UI de insulina).', liquido: 'El contenido en ml viene en el frasco.' }[$('med-form').value] || '';
+    if (suggest) { $('med-threshold').value = f.low; if ($('med-form').value !== 'tableta' && $('med-stock').value === '30' && !$('med-box').value) $('med-stock').value = ''; }
+  }
+  $('med-form').addEventListener('change', () => formLabels(!$('med-edit-id').value));
 
   /* ---------- Formularios ---------- */
   function addTime(v = '') {
@@ -525,7 +557,7 @@
     $('med-times').appendChild(row);
   }
   const FORMS = {
-    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes', barcode: 'barcode', box: 'boxUnits', per: 'perTake', generic: 'generic', purpose: 'purpose', watch: 'watch', invima: 'invima', class: 'drugClass' } },
+    meds: { modal: 'modal-med', form: 'form-med', k: 'med', title: ['Agregar medicamento', 'Editar medicamento'], fields: { person: 'personId', name: 'name', dose: 'dose', threshold: 'lowThreshold', notes: 'notes', barcode: 'barcode', box: 'boxUnits', per: 'perTake', generic: 'generic', purpose: 'purpose', watch: 'watch', invima: 'invima', class: 'drugClass', form: 'form' } },
     apts: { modal: 'modal-apt', form: 'form-apt', k: 'apt', title: ['Agendar cita médica', 'Editar cita'], fields: { person: 'personId', specialty: 'specialty', doctor: 'doctor', date: 'date', time: 'time', location: 'location', prep: 'prep' } },
     exams: { modal: 'modal-exam', form: 'form-exam', k: 'exam', title: ['Registrar examen', 'Editar examen'], fields: { person: 'personId', title: 'title', date: 'date', status: 'status', notes: 'notes' } }
   };
@@ -536,7 +568,7 @@
     $(`modal-${f.k}-title`).textContent = f.title[rec ? 1 : 0];
     if (rec) Object.entries(f.fields).forEach(([el, key]) => $(`${f.k}-${el}`).value = rec[key]);
     else { if (prefs.person !== 'all') $(f.k + '-person').value = prefs.person; if (col !== 'meds') $(f.k + '-date').value = iso(); }
-    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-per').value = rec ? rec.perTake : 1; $('med-box').value = rec?.boxUnits || ''; $('invima-results').innerHTML = ''; $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
+    if (col === 'meds') { $('med-stock').value = rec ? stockOf(rec) : 30; $('med-per').value = rec ? rec.perTake : 1; $('med-box').value = rec?.boxUnits || ''; $('invima-results').innerHTML = ''; $('med-form').value = rec?.form || 'tableta'; formLabels(); $('med-times').innerHTML = ''; (rec?.times || ['']).forEach(addTime); }
     openModal(f.modal);
   }
   Object.entries(FORMS).forEach(([col, f]) => $(f.form).addEventListener('submit', e => {

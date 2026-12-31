@@ -283,7 +283,7 @@
         <input type="hidden" id="restock-med-id" />
         <div>
           <label for="restock-amount" class="text-sm font-semibold block mb-1">O escribe el nuevo total</label>
-          <input id="restock-amount" type="number" min="0" required class="cm-input tabular-nums" />
+          <input id="restock-amount" min="0" step="any" type="number" required class="cm-input tabular-nums" />
         </div>
         <div class="flex justify-end gap-2 pt-1">
           <button type="button" data-close-modal="modal-restock" class="cm-btn cm-btn-soft">Cancelar</button>
@@ -324,25 +324,25 @@
           <label for="med-barcode" class="text-sm font-semibold block mb-1">Código de barras</label>
           <div class="flex gap-2"><input id="med-barcode" inputmode="numeric" class="cm-input"/><button type="button" id="btn-scan-form" class="cm-btn cm-btn-soft">📷 Escanear</button></div>
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div><label for="med-box" class="text-sm font-semibold block mb-1">Unidades por caja</label><input id="med-box" class="cm-input" type="number" min="0"/></div>
-          <div><label for="med-per" class="text-sm font-semibold block mb-1">Unidades por toma</label><input id="med-per" class="cm-input" type="number" min="0.25" step="0.25" value="1"/></div>
+        <div>
+          <label for="med-form" class="text-sm font-semibold block mb-1">Presentación</label>
+          <select id="med-form" class="cm-input"><option value="tableta">Tabletas o cápsulas</option><option value="liquido">Líquido o jarabe</option><option value="gotas">Gotas</option><option value="inhalador">Inhalador</option><option value="inyeccion">Inyección</option><option value="crema">Crema, gel o ungüento</option></select>
+        </div>
+        <div id="med-counting" class="space-y-2">
+          <div class="grid grid-cols-2 gap-3 items-end"><div><label for="med-box" class="text-sm font-semibold block mb-1">Unidades por caja</label><input id="med-box" min="0" step="any" class="cm-input" type="number"/></div><div><label for="med-per" class="text-sm font-semibold block mb-1">Unidades por toma</label><input id="med-per" min="0" step="any" class="cm-input" type="number" value="1"/></div><div>
+            <label for="med-stock" class="text-sm font-semibold block mb-1">Stock actual</label>
+            <input id="med-stock" min="0" step="any" type="number" value="30" class="cm-input tabular-nums" />
+          </div><div>
+            <label for="med-threshold" class="text-sm font-semibold block mb-1">Avisar si baja de</label>
+            <input id="med-threshold" min="0" step="any" type="number" value="7" class="cm-input tabular-nums" />
+          </div></div>
+          <p id="med-hint" class="text-xs" style="color:var(--cm-muted)"></p>
         </div>
         <fieldset>
           <legend class="text-sm font-semibold mb-1">Horarios de toma *</legend>
           <div id="med-times" class="space-y-2"></div>
           <button type="button" id="btn-add-time" class="cm-btn cm-btn-soft cm-btn-sm mt-2">+ Otra hora</button>
         </fieldset>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label for="med-stock" class="text-sm font-semibold block mb-1">Stock actual</label>
-            <input id="med-stock" type="number" min="0" value="30" class="cm-input tabular-nums" />
-          </div>
-          <div>
-            <label for="med-threshold" class="text-sm font-semibold block mb-1">Avisar si baja de</label>
-            <input id="med-threshold" type="number" min="1" value="7" class="cm-input tabular-nums" />
-          </div>
-        </div>
         <div>
           <label for="med-notes" class="text-sm font-semibold block mb-1">Indicaciones</label>
           <input id="med-notes" type="text" class="cm-input" placeholder="Ej. Tomar con agua después del desayuno" />
